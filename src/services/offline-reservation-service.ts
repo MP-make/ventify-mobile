@@ -57,10 +57,13 @@ export interface OfflineReservationChangeEvent {
 
 type ReservationQueueListener = (event: OfflineReservationChangeEvent) => void;
 
-const isPermanentReservationError = (reason: string): boolean => {
-  const lower = reason.toLowerCase();
+const isPermanentReservationError = (errOrReason: any): boolean => {
+  const code = String(errOrReason?.code || '').toLowerCase();
+  const lower = String(errOrReason?.message || errOrReason || '').toLowerCase();
   return (
+    code === 'permission-denied' ||
     lower.includes('permission-denied') ||
+    lower.includes('missing or insufficient permissions') ||
     lower.includes('permiso') ||
     lower.includes('no pertenece a esta cuenta') ||
     lower.includes('stock insuficiente') ||
@@ -374,7 +377,7 @@ class OfflineReservationService {
           const reason = err?.message || 'Error desconocido al sincronizar reserva.';
           const nextRetries = (item.retryCount || 0) + 1;
           const shouldQuarantine =
-            nextRetries >= MAX_RESERVATION_RETRIES || isPermanentReservationError(reason);
+            nextRetries >= MAX_RESERVATION_RETRIES || isPermanentReservationError(err);
 
           if (shouldQuarantine) {
             quarantined += 1;

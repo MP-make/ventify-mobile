@@ -14,6 +14,7 @@ import type {
   CustomerData,
   FiadoHistoryEntry,
   OpenFiado,
+  ReservationOrder,
 } from '@/services/crm-operations-service';
 import { operationsStyles as styles } from './operationsStyles';
 
@@ -22,6 +23,7 @@ export interface CustomerDetailModalProps {
   customer: CustomerData | null;
   openFiados: OpenFiado[];
   fiadoHistory: FiadoHistoryEntry[];
+  customerReservations?: ReservationOrder[];
   loading: boolean;
   isRecalculatingDebt: boolean;
   isSupervisor: boolean;
@@ -42,6 +44,7 @@ export const CustomerDetailModal = React.memo<CustomerDetailModalProps>(({
   customer,
   openFiados,
   fiadoHistory,
+  customerReservations = [],
   loading,
   isRecalculatingDebt,
   isSupervisor,
@@ -164,6 +167,50 @@ export const CustomerDetailModal = React.memo<CustomerDetailModalProps>(({
               </TouchableOpacity>
             )}
           </View>
+
+          <Text style={styles.detailSectionTitle}>
+            Reservas Pendientes ({customerReservations.length})
+          </Text>
+
+          {customerReservations.length === 0 ? (
+            <View style={styles.detailEmptyBox}>
+              <Text style={styles.emptyText}>Este cliente no tiene reservas pendientes.</Text>
+            </View>
+          ) : (
+            customerReservations.map((res) => {
+              const totalVal = Number(res.total) || 0;
+              const depositVal = Number(res.depositAmount) || 0;
+              const remVal =
+                res.remainingAmount !== undefined
+                  ? Math.max(0, Number(res.remainingAmount) || 0)
+                  : Math.max(0, totalVal - depositVal);
+              return (
+                <View key={res.id} style={styles.fiadoDetailCard}>
+                  <View style={styles.fiadoDetailHeader}>
+                    <View>
+                      <Text style={styles.fiadoDetailTitle}>
+                        {res.type === 'order' ? 'Pedido' : 'Reserva'} #
+                        {(res as any).reservationNumber ?? res.id.slice(-6).toUpperCase()}
+                      </Text>
+                      <Text style={styles.fiadoDetailDate}>
+                        {formatDatePE(res.createdAt)}
+                        {(res as any).isOfflinePending ? ' · Pendiente sync' : ''}
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={styles.fiadoBalanceLabel}>SALDO PEND.</Text>
+                      <Text style={styles.fiadoBalanceValue}>{formatPEN(remVal)}</Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.fiadoMetricsRow}>
+                    <Text style={styles.fiadoMetricText}>Total: {formatPEN(totalVal)}</Text>
+                    <Text style={styles.fiadoMetricText}>Adelanto: {formatPEN(depositVal)}</Text>
+                  </View>
+                </View>
+              );
+            })
+          )}
 
           <Text style={styles.detailSectionTitle}>
             Fiados Pendientes ({openFiados.length})

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, TouchableOpacity, Modal, ScrollView, StyleSheet, ActivityIndicator } from 'react-native';
+import { Alert, View, Text, TouchableOpacity, Modal, ScrollView, StyleSheet, ActivityIndicator } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Store, ChevronDown, Bell, WifiOff, CloudOff, Check, X, MapPin, LayoutGrid, AlertTriangle, RefreshCw } from 'lucide-react-native';
 import { useRouter, type Href } from 'expo-router';
@@ -165,8 +165,18 @@ export const Header: React.FC<HeaderProps> = React.memo(({ title, showBranchSele
     router.push('/(tabs)/settings' as Href);
   }, [router]);
 
-  const handleManualSync = useCallback(() => {
-    void triggerManualSync(true);
+  const handleManualSync = useCallback(async () => {
+    try {
+      const res = await triggerManualSync(true);
+      if (res && (res.quarantined > 0 || res.retried > 0)) {
+        Alert.alert(
+          'Sincronización con observaciones',
+          `Sincronizados: ${res.successful}. Pendientes o en cuarentena: ${res.quarantined + res.retried}. Revisa el detalle en Ajustes > Impresora y Offline.`
+        );
+      }
+    } catch (err: any) {
+      Alert.alert('Error de sincronización', err?.message || 'No se pudo completar la sincronización.');
+    }
   }, [triggerManualSync]);
 
   const containerStyle = useMemo(

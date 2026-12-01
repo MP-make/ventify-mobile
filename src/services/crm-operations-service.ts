@@ -1656,6 +1656,29 @@ export const createReservationOrOrder = async (
   }
 
   const targetColl = type === 'order' ? ORDERS_COLLECTION : RESERVATIONS_COLLECTION;
+
+  if (data.offlineId) {
+    try {
+      const dedupSnap = await withTimeout(
+        getDocs(
+          query(
+            collection(db, targetColl),
+            where('accountId', '==', accountId),
+            where('offlineId', '==', data.offlineId),
+            ...applyLimit(1)
+          )
+        ),
+        4_000,
+        'reservation_dedup_timeout'
+      );
+      if (!dedupSnap.empty) {
+        return dedupSnap.docs[0].id;
+      }
+    } catch {
+      // Si el pre-check falla o expira, continuamos con la transacción usando docId determinístico
+    }
+  }
+
   const docRef = data.offlineId
     ? doc(db, targetColl, data.offlineId)
     : doc(collection(db, targetColl));
@@ -1724,15 +1747,10 @@ export const createReservationOrOrder = async (
     const productRefs = requirements.map((requirement) => doc(db, PRODUCTS_COLLECTION, requirement.productId));
     const sessionRef = normDeposit > 0 && sessionId ? doc(db, CASH_SESSIONS_COLLECTION, sessionId) : null;
 
-    const [existingResSnap, productSnaps, sSnap] = await Promise.all([
-      data.offlineId ? tx.get(docRef) : Promise.resolve(null),
+    const [productSnaps, sSnap] = await Promise.all([
       Promise.all(productRefs.map((pRef) => tx.get(pRef))),
       sessionRef ? tx.get(sessionRef) : Promise.resolve(null),
     ]);
-
-    if (existingResSnap?.exists()) {
-      return;
-    }
 
     const productReads: Array<{ pRef: any; pSnap: any; unitsToReserve: number }> = [];
     for (let i = 0; i < requirements.length; i += 1) {
@@ -1770,6 +1788,7 @@ export const createReservationOrOrder = async (
     const now = Date.now();
     tx.set(docRef, cleanFirestoreData({
       id: reservationId,
+      ...(data.offlineId ? { offlineId: data.offlineId } : {}),
       accountId,
       branchId,
       type,

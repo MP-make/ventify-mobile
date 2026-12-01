@@ -367,8 +367,9 @@ export const CrmTabView = React.memo<CrmTabViewProps>(({
     let debtorsCount = 0;
     customers.forEach((c) => {
       const debt = Number(c.currentDebt) || 0;
-      if (debt > 0) {
-        totalDebt += debt;
+      const resBalance = getPendingResBalance(c);
+      if (debt > 0 || resBalance > 0) {
+        totalDebt += debt + resBalance;
         debtorsCount += 1;
       }
     });
@@ -377,7 +378,7 @@ export const CrmTabView = React.memo<CrmTabViewProps>(({
       debtorsCount,
       totalCustomers: customers.length,
     };
-  }, [customers]);
+  }, [customers, getPendingResBalance]);
 
   const customerKeyExtractor = useCallback(
     (item: CustomerData, index: number) => item.id || `cust_${index}`,

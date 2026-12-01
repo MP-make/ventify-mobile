@@ -1397,6 +1397,30 @@ export default function OperationsScreen() {
     [bottomInsetPadding]
   );
 
+  const detailCustomerReservations = useMemo(() => {
+    if (!detailCustomer) return [];
+    const targetId = detailCustomer.id;
+    const targetDoc = String(detailCustomer.documentNumber || '')
+      .trim()
+      .toLowerCase();
+    const targetName = String(detailCustomer.name || '')
+      .trim()
+      .toLowerCase();
+    return reservations.filter((r) => {
+      if (!r || r.status === 'cancelled' || r.status === 'completed') return false;
+      const rId = r.customerId || r.customer?.id;
+      if (targetId && !targetId.startsWith('derived_') && rId === targetId) return true;
+      const rDoc = String(r.customerDocument || r.customer?.documentNumber || '')
+        .trim()
+        .toLowerCase();
+      if (targetDoc && rDoc && rDoc === targetDoc) return true;
+      const rName = String(r.customerName || r.customer?.name || '')
+        .trim()
+        .toLowerCase();
+      return Boolean(targetName && rName && rName === targetName);
+    });
+  }, [detailCustomer, reservations]);
+
   // ============================================================================
   // RENDER PRINCIPAL
   // ============================================================================
@@ -1741,6 +1765,7 @@ export default function OperationsScreen() {
           customer={detailCustomer}
           openFiados={detailOpenFiados}
           fiadoHistory={detailFiadoHistory}
+          customerReservations={detailCustomerReservations}
           loading={loadingCustomerDetail}
           isRecalculatingDebt={isRecalculatingDebt}
           isSupervisor={isSupervisor}

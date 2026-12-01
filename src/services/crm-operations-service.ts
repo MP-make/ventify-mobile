@@ -361,6 +361,26 @@ const emitCustomersCacheChange = (accountId: string, list: Customer[]) => {
   }
 };
 
+type ReservationsChangeListener = () => void;
+const reservationsChangeListeners = new Set<ReservationsChangeListener>();
+
+export const subscribeReservationsChanged = (
+  listener: ReservationsChangeListener
+): (() => void) => {
+  reservationsChangeListeners.add(listener);
+  return () => {
+    reservationsChangeListeners.delete(listener);
+  };
+};
+
+export const emitReservationsChanged = (): void => {
+  for (const listener of reservationsChangeListeners) {
+    try {
+      listener();
+    } catch {}
+  }
+};
+
 const readCustomersFromKV = async (accountId: string): Promise<Customer[]> => {
   if (!accountId) return [];
   const kvKey = `${CUSTOMERS_KV_CACHE_PREFIX}${accountId}`;
@@ -1884,6 +1904,7 @@ export const createReservationOrOrder = async (
     }
   });
 
+  emitReservationsChanged();
   return reservationId;
 };
 
@@ -2009,6 +2030,7 @@ export const registerReservationPayment = async (
     }
   });
 
+  emitReservationsChanged();
   return depositId;
 };
 

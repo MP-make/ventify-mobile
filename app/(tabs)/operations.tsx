@@ -61,6 +61,7 @@ import {
   getReservationsAndOrders,
   recalculateCustomerDebt,
   subscribeCustomersCacheChanges,
+  subscribeReservationsChanged,
   type CustomerData,
   type FiadoHistoryEntry,
   type OpenFiado,
@@ -923,11 +924,24 @@ export default function OperationsScreen() {
 
   useEffect(() => {
     if (!accountId || !branchId) return;
-    const unsub = subscribeOfflineReservationChanges(() => {
+    const unsubOffline = subscribeOfflineReservationChanges(() => {
       void loadReservationsData();
     });
-    return unsub;
+    const unsubRemote = subscribeReservationsChanged(() => {
+      hasLoadedReservationsRef.current = null;
+      void loadReservationsData();
+    });
+    return () => {
+      unsubOffline();
+      unsubRemote();
+    };
   }, [accountId, branchId, loadReservationsData]);
+
+  useEffect(() => {
+    if (!isFocused) {
+      hasLoadedReservationsRef.current = null;
+    }
+  }, [isFocused]);
 
   useEffect(() => {
     if (!isFocused || (activeTab !== 'orders' && activeTab !== 'crm') || !accountId || !branchId) return;

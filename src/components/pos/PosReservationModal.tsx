@@ -21,6 +21,7 @@ import { useCashSession } from '@/context/SettingsContext';
 import {
   createReservationOrOrder,
   getCustomers,
+  recordCustomerLocally,
   syncCustomerContactInfo,
   type CreateReservationOrderParams,
 } from '@/services/crm-operations-service';
@@ -320,6 +321,16 @@ export const PosReservationModal: React.FC<PosReservationModalProps> = React.mem
         }
 
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+
+        void recordCustomerLocally({
+          accountId,
+          id: selectedCustomer?.id,
+          name: resCustomerName.trim(),
+          documentNumber: cleanDoc || undefined,
+          dni: cleanDigits.length === 8 ? cleanDigits : undefined,
+          ruc: cleanDigits.length === 11 ? cleanDigits : undefined,
+          phone: cleanPhone || undefined,
+        });
 
         const newResObj = {
           id: reservationId,

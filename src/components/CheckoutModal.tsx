@@ -26,6 +26,7 @@ import {
 } from 'lucide-react-native';
 import { useAuthSession } from '@/context/AuthContext';
 import { useCart } from '@/context/CartContext';
+import { usePermissions } from '@/hooks/usePermissions';
 import {
   useBusinessSettings,
   useCashSession,
@@ -43,7 +44,11 @@ import {
   SaleSellerOption,
 } from '@/services/sale-service';
 import { enqueueOfflineSale } from '@/services/offline-sync-service';
-import { getCustomers, syncCustomerContactInfo } from '@/services/crm-operations-service';
+import {
+  getCustomers,
+  recordCustomerLocally,
+  syncCustomerContactInfo,
+} from '@/services/crm-operations-service';
 import { createQuote } from '@/services/enterprise-ops-service';
 import { presentationFactor } from '@/lib/presentation-parity';
 import { useProductsActions } from '@/context/ProductsContext';
@@ -222,8 +227,12 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = React.memo(({
     setInvoiceIntent,
     shippingAmount,
     clearCart,
+    updateQuantity,
+    updateItemPrice,
+    removeItem,
     setCustomer: setCartCustomer,
   } = useCart();
+  const { canModifyPrice } = usePermissions();
   const {
     posSettings,
     businessSettings,
@@ -1257,7 +1266,21 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = React.memo(({
       setIsSuccessView(true);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-      if (isOnline && !result.isOffline && accountId && resolvedCustomerPhone) {
+      if (accountId && resolvedCustomerName) {
+        void recordCustomerLocally({
+          accountId,
+          id: selectedCustomer?.id,
+          name: resolvedCustomerName,
+          documentNumber:
+            (docType === 'factura' || boletaUsesRuc ? cleanRuc : cleanDni) || undefined,
+          dni: cleanDni || undefined,
+          ruc: cleanRuc || undefined,
+          phone: resolvedCustomerPhone || undefined,
+          address: resolvedCustomerAddress || undefined,
+        });
+      }
+
+      if (isOnline && !result.isOffline && accountId && (resolvedCustomerPhone || resolvedCustomerName)) {
         void syncCustomerContactInfo({
           accountId,
           customerId: selectedCustomer?.id,
@@ -1329,6 +1352,18 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = React.memo(({
     ? (saleResult?.saleSnapshot?.items?.length ?? saleResult?.items?.length ?? 0)
     : items.length;
 
+  useEffect(() => {
+    if (visible && !isSuccessView && items.length === 0) {
+      onClose();
+    }
+  }, [visible, isSuccessView, items.length, onClose]);
+
+  const handleCheckoutUpdateItemPrice = useCallback(
+    (cartItemId: string, newPrice: number) =>
+      updateItemPrice(cartItemId, newPrice, Boolean(posSettings?.enableMinSalePrice)),
+    [updateItemPrice, posSettings?.enableMinSalePrice]
+  );
+
   return (
     <Modal visible={visible} animationType="slide" transparent={false} onRequestClose={handleClose}>
       <KeyboardAvoidingView
@@ -1375,7 +1410,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = React.memo(({
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           >
-            {/* Total a cobrar compacto + Descuento global manual */}
+            {/* Total a cobrar compacto + Descuento global manual + Detalle editable */}
             <CheckoutDiscountSection
               itemsCount={items.length}
               cartSubtotal={cartSubtotal}
@@ -1384,6 +1419,13 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = React.memo(({
               displayTotal={docType === 'cotizacion' ? safeTotal : amountToCollect}
               canEditDiscount={!sourceQuoteId && !saleRequestId}
               onApplyDiscount={handleApplyDiscount}
+              items={items}
+              canEditItems={!sourceQuoteId && !saleRequestId}
+              canModifyPrice={canModifyPrice}
+              enableMinSalePrice={Boolean(posSettings?.enableMinSalePrice)}
+              onUpdateItemQuantity={updateQuantity}
+              onUpdateItemPrice={handleCheckoutUpdateItemPrice}
+              onRemoveItem={removeItem}
             />
 
             {sellerAttributionEnabled ? (

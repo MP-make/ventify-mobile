@@ -27,6 +27,7 @@ import { formatPEN, ui } from '@/lib/theme';
 import { checkIsOnlineLive, withTimeout } from '@/lib/online-guard';
 import {
   createReservationOrOrder,
+  recordCustomerLocally,
   type CreateReservationOrderParams,
   type ReservationOrderItem,
 } from '@/services/crm-operations-service';
@@ -257,6 +258,17 @@ export const NewReservationModal = React.memo<NewReservationModalProps>(({
       setOrderItems([]);
       setProductSearchQuery('');
       onCreated(newResObj);
+
+      const cleanDoc = orderCustomerDoc.trim();
+      const cleanDigits = cleanDoc.replace(/\D/g, '');
+      void recordCustomerLocally({
+        accountId,
+        name: orderCustomerName.trim(),
+        documentNumber: cleanDoc || undefined,
+        dni: cleanDigits.length === 8 ? cleanDigits : undefined,
+        ruc: cleanDigits.length === 11 ? cleanDigits : undefined,
+        phone: orderCustomerPhone.trim() || undefined,
+      });
     } catch (err: any) {
       Alert.alert('Error', err?.message || 'No se pudo guardar la reserva.');
     } finally {

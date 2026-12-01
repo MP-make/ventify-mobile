@@ -371,6 +371,64 @@ const upsertCustomerInKV = async (accountId: string, entry: Partial<Customer> & 
   await writeCustomersToKV(accountId, next);
 };
 
+/**
+ * Guarda o actualiza un cliente inmediatamente en el caché local offline (MMKV/AsyncStorage)
+ * para que aparezca al instante en los buscadores de Cobrar y Reservar sin esperar red.
+ */
+export const recordCustomerLocally = async (params: {
+  accountId: string;
+  id?: string;
+  name?: string;
+  documentNumber?: string;
+  dni?: string;
+  ruc?: string;
+  phone?: string;
+  address?: string;
+}): Promise<void> => {
+  const accountId = params.accountId?.trim();
+  const cleanName = params.name?.trim() || '';
+  if (!accountId || !cleanName || DERIVED_GENERIC_NAMES.has(cleanName.toLowerCase())) return;
+
+  const cleanDni = params.dni?.trim().replace(/\D/g, '') || '';
+  const cleanRuc = params.ruc?.trim().replace(/\D/g, '') || '';
+  const cleanDoc = params.documentNumber?.trim() || cleanRuc || cleanDni || '';
+  const digits = cleanDoc.replace(/\D/g, '');
+  const normDoc = cleanDoc.toLowerCase();
+  const normName = cleanName.toLowerCase();
+
+  const current = await readCustomersFromKV(accountId);
+  const existing =
+    (params.id && !params.id.startsWith('derived_')
+      ? current.find((c) => c.id === params.id)
+      : undefined) ||
+    (normDoc
+      ? current.find((c) => {
+          const cDoc = String((c as any).documentNumber || c.dni || c.ruc || '')
+            .trim()
+            .toLowerCase();
+          return cDoc === normDoc;
+        })
+      : undefined) ||
+    current.find((c) => (c.name || '').trim().toLowerCase() === normName);
+
+  const id =
+    existing?.id ||
+    (params.id && !params.id.startsWith('derived_') ? params.id : undefined) ||
+    `derived_${encodeURIComponent(normDoc || normName).slice(0, 48)}`;
+
+  await upsertCustomerInKV(accountId, {
+    id,
+    accountId,
+    name: cleanName,
+    ...(cleanDoc ? { documentNumber: cleanDoc } : {}),
+    ...(digits.length === 8 ? { dni: digits } : {}),
+    ...(digits.length === 11 ? { ruc: digits } : {}),
+    ...(params.phone?.trim() ? { phone: params.phone.trim() } : {}),
+    ...(params.address?.trim() ? { address: params.address.trim() } : {}),
+  });
+  sharedRequestCache.invalidatePrefix(`customers:${accountId}`);
+};
+
 const DERIVED_GENERIC_NAMES = new Set([
   'público general',
   'publico general',
@@ -646,15 +704,17 @@ export const syncCustomerContactInfo = async (params: {
 }): Promise<string | null> => {
   const accountId = params.accountId?.trim();
   const cleanPhone = params.phone?.trim() || '';
-  if (!accountId || !cleanPhone) return null;
-
   const cleanName = params.name?.trim() || '';
   const cleanDni = params.dni?.trim().replace(/\D/g, '') || '';
   const cleanRuc = params.ruc?.trim().replace(/\D/g, '') || '';
   const cleanDoc = params.documentNumber?.trim() || cleanRuc || cleanDni || '';
   const isGenericName = !cleanName || GENERIC_CUSTOMER_NAMES.has(cleanName.toLowerCase());
 
+  if (!accountId) return null;
   if (!params.customerId && isGenericName && !cleanDoc) {
+    return null;
+  }
+  if (isGenericName && !cleanPhone) {
     return null;
   }
 
@@ -663,7 +723,9 @@ export const syncCustomerContactInfo = async (params: {
     const normalizedName = cleanName.toLowerCase();
 
     const matched =
-      (params.customerId ? existingList.find((c) => c.id === params.customerId) : undefined) ||
+      (params.customerId && !params.customerId.startsWith('derived_')
+        ? existingList.find((c) => c.id === params.customerId)
+        : undefined) ||
       (cleanDoc
         ? existingList.find((c) => {
             const cDoc = ((c as any).documentNumber || c.dni || c.ruc || '').trim();
@@ -674,12 +736,12 @@ export const syncCustomerContactInfo = async (params: {
         ? existingList.find((c) => (c.name || '').trim().toLowerCase() === normalizedName)
         : undefined);
 
-    if (matched) {
+    if (matched && !matched.id.startsWith('derived_')) {
       const prevPhone = (matched.phone || (matched as any).whatsapp || '').trim();
       const prevAddress = (matched.address || '').trim();
       const nextAddress = params.address?.trim() || '';
       const updates: Record<string, any> = {};
-      if (prevPhone !== cleanPhone) {
+      if (cleanPhone && prevPhone !== cleanPhone) {
         updates.phone = cleanPhone;
       }
       if (nextAddress && !prevAddress) {
@@ -707,7 +769,7 @@ export const syncCustomerContactInfo = async (params: {
       documentType: cleanRuc ? 'RUC' : 'DNI',
       dni: cleanDni || undefined,
       ruc: cleanRuc || undefined,
-      phone: cleanPhone,
+      phone: cleanPhone || undefined,
       address: params.address?.trim() || undefined,
     } as any);
     sharedRequestCache.invalidatePrefix(`customers:${accountId}`);

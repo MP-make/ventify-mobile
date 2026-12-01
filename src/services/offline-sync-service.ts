@@ -19,6 +19,7 @@ import {
   CreateSaleTransactionParams,
   CreateSaleTransactionResult,
 } from './sale-service';
+import { syncCustomerContactInfo } from './crm-operations-service';
 
 // ============================================================================
 // CONSTANTES Y CLAVES DE ALMACENAMIENTO
@@ -925,6 +926,23 @@ class OfflineSyncService {
             }
             syncedOfflineIds.push(item.offlineId);
             summary.successful++;
+
+            const saleCustomer = item.salePayload?.customer as any;
+            const saleCustomerName = (saleCustomer?.name || item.salePayload?.customerName || '').trim();
+            if (saleCustomerName && item.salePayload?.accountId) {
+              const rawDoc = String(saleCustomer?.documentNumber || saleCustomer?.dni || saleCustomer?.ruc || '').trim();
+              const digits = rawDoc.replace(/\D/g, '');
+              void syncCustomerContactInfo({
+                accountId: item.salePayload.accountId,
+                customerId: saleCustomer?.id || item.salePayload?.customerId,
+                name: saleCustomerName,
+                documentNumber: rawDoc || undefined,
+                dni: saleCustomer?.dni || (digits.length === 8 ? digits : undefined),
+                ruc: saleCustomer?.ruc || (digits.length === 11 ? digits : undefined),
+                phone: saleCustomer?.phone || undefined,
+                address: saleCustomer?.address || undefined,
+              });
+            }
 
             this.emitItemSynced({
               offlineId: item.offlineId,

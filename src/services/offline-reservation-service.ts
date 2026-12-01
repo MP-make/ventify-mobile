@@ -334,15 +334,18 @@ class OfflineReservationService {
             'Tiempo de espera agotado al sincronizar reserva.'
           );
 
-          if (item.syncCustomerPhone?.phone) {
+          if (item.syncCustomerPhone?.name || item.payload.customer?.name) {
+            const cust = item.syncCustomerPhone || item.payload.customer;
+            const rawDoc = (cust as any)?.documentNumber || '';
+            const digits = rawDoc.replace(/\D/g, '');
             void syncCustomerContactInfo({
               accountId: item.accountId,
-              customerId: item.syncCustomerPhone.customerId,
-              name: item.syncCustomerPhone.name,
-              documentNumber: item.syncCustomerPhone.documentNumber,
-              dni: item.syncCustomerPhone.dni,
-              ruc: item.syncCustomerPhone.ruc,
-              phone: item.syncCustomerPhone.phone,
+              customerId: (cust as any)?.customerId || (cust as any)?.id,
+              name: cust?.name,
+              documentNumber: rawDoc || undefined,
+              dni: (cust as any)?.dni || (digits.length === 8 ? digits : undefined),
+              ruc: (cust as any)?.ruc || (digits.length === 11 ? digits : undefined),
+              phone: cust?.phone,
             });
           }
 

@@ -278,7 +278,7 @@ export const PosReservationModal: React.FC<PosReservationModalProps> = React.mem
           },
         };
 
-        const phoneSyncInfo = cleanPhone
+        const phoneSyncInfo = resCustomerName.trim()
           ? {
               customerId: selectedCustomer?.id,
               name: resCustomerName.trim(),

@@ -331,6 +331,36 @@ export interface AskVentyAIParams {
 // 1. GESTIÓN DE CLIENTES Y FIADOS
 // ============================================================================
 
+type CustomersCacheListener = (accountId: string, customers: Customer[]) => void;
+const customersCacheListeners = new Set<CustomersCacheListener>();
+let customersCacheMutex: Promise<unknown> = Promise.resolve();
+
+const runWithCustomersCacheMutex = <T>(fn: () => Promise<T>): Promise<T> => {
+  const task = customersCacheMutex.then(fn, fn);
+  customersCacheMutex = task.then(
+    () => undefined,
+    () => undefined
+  );
+  return task;
+};
+
+export const subscribeCustomersCacheChanges = (
+  listener: CustomersCacheListener
+): (() => void) => {
+  customersCacheListeners.add(listener);
+  return () => {
+    customersCacheListeners.delete(listener);
+  };
+};
+
+const emitCustomersCacheChange = (accountId: string, list: Customer[]) => {
+  for (const listener of customersCacheListeners) {
+    try {
+      listener(accountId, list);
+    } catch {}
+  }
+};
+
 const readCustomersFromKV = async (accountId: string): Promise<Customer[]> => {
   if (!accountId) return [];
   const kvKey = `${CUSTOMERS_KV_CACHE_PREFIX}${accountId}`;
@@ -350,25 +380,47 @@ const writeCustomersToKV = async (accountId: string, list: Customer[]): Promise<
   try {
     await metaKVStorage.setItem(kvKey, JSON.stringify(list));
   } catch {}
+  emitCustomersCacheChange(accountId, list);
 };
 
 const upsertCustomerInKV = async (accountId: string, entry: Partial<Customer> & { id: string }): Promise<void> => {
   if (!accountId || !entry.id) return;
-  const current = await readCustomersFromKV(accountId);
-  const idx = current.findIndex((c) => c.id === entry.id);
-  const next = [...current];
-  if (idx >= 0) {
-    next[idx] = { ...next[idx], ...entry } as Customer;
-  } else {
-    next.push({
-      totalPurchases: 0,
-      totalSpent: 0,
-      name: '',
-      ...entry,
-    } as Customer);
-  }
-  next.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-  await writeCustomersToKV(accountId, next);
+  await runWithCustomersCacheMutex(async () => {
+    const current = await readCustomersFromKV(accountId);
+    const isRealId = !entry.id.startsWith('derived_');
+    const normName = String(entry.name || '').trim().toLowerCase();
+    const normDoc = String((entry as any).documentNumber || entry.dni || entry.ruc || '')
+      .trim()
+      .toLowerCase();
+
+    const filtered = isRealId
+      ? current.filter((c) => {
+          if (!c.id.startsWith('derived_')) return true;
+          const cDoc = String((c as any).documentNumber || c.dni || c.ruc || '')
+            .trim()
+            .toLowerCase();
+          const cName = String(c.name || '').trim().toLowerCase();
+          if (normDoc && cDoc && cDoc === normDoc) return false;
+          if (normName && cName && cName === normName) return false;
+          return true;
+        })
+      : current;
+
+    const idx = filtered.findIndex((c) => c.id === entry.id);
+    const next = [...filtered];
+    if (idx >= 0) {
+      next[idx] = { ...next[idx], ...entry } as Customer;
+    } else {
+      next.push({
+        totalPurchases: 0,
+        totalSpent: 0,
+        name: '',
+        ...entry,
+      } as Customer);
+    }
+    next.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    await writeCustomersToKV(accountId, next);
+  });
 };
 
 /**

@@ -60,6 +60,7 @@ import {
   getCustomers,
   getReservationsAndOrders,
   recalculateCustomerDebt,
+  subscribeCustomersCacheChanges,
   type CustomerData,
   type FiadoHistoryEntry,
   type OpenFiado,
@@ -854,6 +855,15 @@ export default function OperationsScreen() {
     });
     return () => task.cancel();
   }, [isFocused, activeTab, accountId, isOnline, lastSyncSuccessAt, loadCustomersData]);
+
+  useEffect(() => {
+    if (!accountId) return;
+    return subscribeCustomersCacheChanges((changedAccountId, nextList) => {
+      if (changedAccountId === accountId) {
+        setCustomers(nextList);
+      }
+    });
+  }, [accountId]);
 
   const mapPendingReservationToOrder = useCallback(
     (q: PendingOfflineReservation): ReservationOrder & { isOfflinePending: true; offlineId: string } => ({

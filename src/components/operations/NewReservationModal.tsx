@@ -28,6 +28,7 @@ import { checkIsOnlineLive, withTimeout } from '@/lib/online-guard';
 import {
   createReservationOrOrder,
   recordCustomerLocally,
+  syncCustomerContactInfo,
   type CreateReservationOrderParams,
   type ReservationOrderItem,
 } from '@/services/crm-operations-service';
@@ -261,14 +262,26 @@ export const NewReservationModal = React.memo<NewReservationModalProps>(({
 
       const cleanDoc = orderCustomerDoc.trim();
       const cleanDigits = cleanDoc.replace(/\D/g, '');
+      const cleanPhone = orderCustomerPhone.trim();
       void recordCustomerLocally({
         accountId,
         name: orderCustomerName.trim(),
         documentNumber: cleanDoc || undefined,
         dni: cleanDigits.length === 8 ? cleanDigits : undefined,
         ruc: cleanDigits.length === 11 ? cleanDigits : undefined,
-        phone: orderCustomerPhone.trim() || undefined,
+        phone: cleanPhone || undefined,
       });
+
+      if (!savedOffline && orderCustomerName.trim()) {
+        void syncCustomerContactInfo({
+          accountId,
+          name: orderCustomerName.trim(),
+          documentNumber: cleanDoc || undefined,
+          dni: cleanDigits.length === 8 ? cleanDigits : undefined,
+          ruc: cleanDigits.length === 11 ? cleanDigits : undefined,
+          phone: cleanPhone || undefined,
+        });
+      }
     } catch (err: any) {
       Alert.alert('Error', err?.message || 'No se pudo guardar la reserva.');
     } finally {

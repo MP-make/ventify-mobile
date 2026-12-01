@@ -47,6 +47,7 @@ import { enqueueOfflineSale } from '@/services/offline-sync-service';
 import {
   getCustomers,
   recordCustomerLocally,
+  subscribeCustomersCacheChanges,
   syncCustomerContactInfo,
 } from '@/services/crm-operations-service';
 import { createQuote } from '@/services/enterprise-ops-service';
@@ -555,6 +556,15 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = React.memo(({
       active = false;
     };
   }, [shouldLoadCustomers, accountId]);
+
+  useEffect(() => {
+    if (!visible || !accountId) return;
+    return subscribeCustomersCacheChanges((changedAccountId, nextList) => {
+      if (changedAccountId === accountId) {
+        setCustomersList(nextList);
+      }
+    });
+  }, [visible, accountId]);
 
   // Inicializar únicamente en la transición closed -> open
   useEffect(() => {

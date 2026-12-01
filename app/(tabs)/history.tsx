@@ -67,7 +67,11 @@ import {
 
 import { Sale } from '@/types';
 import { cancelSaleWithReversal, refundSaleLines } from '@/services/sale-service';
-import { completeOrCancelReservation } from '@/services/crm-operations-service';
+import {
+  completeOrCancelReservation,
+  getReservationsAndOrders,
+} from '@/services/crm-operations-service';
+import { cancelPendingOfflineReservation } from '@/services/offline-reservation-service';
 import { getHistoryDateBounds, toEpochMillis } from '@/services/crm-compat';
 import {
   emitEinvoiceDocument,
@@ -149,6 +153,7 @@ export default function HistoryScreen() {
   const { activeCashSessionId, refreshCashStatus } = useCashOpenStatus();
   const {
     pendingOfflineSales,
+    pendingReservations,
     offlineQueueCount,
     quarantinedCount,
     lastSyncSuccessAt,
@@ -381,6 +386,13 @@ export default function HistoryScreen() {
   // ============================================================================
   const handleOpenPayReservation = useCallback(
     (res: any) => {
+      if (res?.isOfflinePending) {
+        Alert.alert(
+          'Reserva sin sincronizar',
+          'Conéctate a internet para sincronizar esta reserva antes de registrar un pago.'
+        );
+        return;
+      }
       setReservationToPay(res);
       const totalVal = Number(res.total || 0);
       const depositVal = Number(res.depositAmount || 0);
@@ -491,6 +503,13 @@ export default function HistoryScreen() {
 
   const handleCompleteReservation = useCallback(
     (res: any) => {
+      if (res?.isOfflinePending) {
+        Alert.alert(
+          'Reserva sin sincronizar',
+          'Conéctate a internet para sincronizar esta reserva antes de entregarla.'
+        );
+        return;
+      }
       Alert.alert(
         'Confirmar Entrega',
         `¿Confirmas la entrega de los productos a ${res.customer?.name || 'Cliente General'}? Se descontará el inventario físico y se marcará como entregado.`,
@@ -564,7 +583,31 @@ export default function HistoryScreen() {
     ]
   );
 
-  const handleCancelReservation = useCallback((res: any) => setCancellationTarget(res), []);
+  const handleCancelReservation = useCallback(
+    (res: any) => {
+      if (res?.isOfflinePending) {
+        Alert.alert(
+          'Cancelar reserva pendiente',
+          'Esta reserva aún no se sincronizó con la nube. ¿Deseas eliminarla de la cola offline?',
+          [
+            { text: 'Volver', style: 'cancel' },
+            {
+              text: 'Eliminar',
+              style: 'destructive',
+              onPress: () => {
+                void cancelPendingOfflineReservation(res.offlineId || res.id).then(() =>
+                  refreshOfflineCount()
+                );
+              },
+            },
+          ]
+        );
+        return;
+      }
+      setCancellationTarget(res);
+    },
+    [refreshOfflineCount]
+  );
 
   const handleViewReservationTicket = useCallback((res: any) => {
     setReceiptReservation(res);
@@ -805,6 +848,21 @@ export default function HistoryScreen() {
     setLoadingReservations(isOnlineRef.current);
     reservationsScopeRef.current = scope;
 
+    if (!isOnlineRef.current) {
+      void getReservationsAndOrders(accountId, branchId, 'reservation')
+        .then((cached) => {
+          if (reservationsScopeRef.current === scope) {
+            setReservations(cached);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (reservationsScopeRef.current === scope) {
+            setLoadingReservations(false);
+          }
+        });
+    }
+
     const attachListener = (useOrderedQuery: boolean) => {
       const q = useOrderedQuery
         ? query(
@@ -868,6 +926,50 @@ export default function HistoryScreen() {
       cleanupReservationsListener();
     };
   }, [cleanupReservationsListener]);
+
+  const mergedReservations = useFocusMemo<any[]>(
+    () => {
+      const uid = user?.uid || null;
+      const pendingForScope = pendingReservations
+        .filter((q) => {
+          if (q.payload?.type !== 'reservation') return false;
+          if (accountId && q.accountId !== accountId) return false;
+          if (branchId && q.branchId !== branchId) return false;
+          if (uid && q.userId && q.userId !== uid) return false;
+          return true;
+        })
+        .map((q) => ({
+          id: q.offlineId,
+          offlineId: q.offlineId,
+          isOfflinePending: true,
+          accountId: q.accountId,
+          branchId: q.branchId,
+          type: 'reservation',
+          items: q.payload.items,
+          total: q.payload.total,
+          depositAmount: q.payload.depositAmount,
+          remainingAmount: Math.max(0, q.payload.total - q.payload.depositAmount),
+          status: 'pending',
+          customer: q.payload.customer,
+          customerName: q.payload.customer?.name,
+          customerPhone: q.payload.customer?.phone,
+          customerDocument: q.payload.customer?.documentNumber,
+          pickupDate: q.payload.pickupDate,
+          notes: q.payload.notes,
+          date: q.timestamp,
+          createdAt: q.timestamp,
+        }));
+      if (pendingForScope.length === 0) return reservations;
+      const existingIds = new Set(reservations.map((r) => r.id));
+      return [
+        ...pendingForScope.filter((p) => !existingIds.has(p.id)),
+        ...reservations,
+      ];
+    },
+    [reservations, pendingReservations, accountId, branchId, user?.uid],
+    isFocused,
+    []
+  );
 
   // ============================================================================
   // FUSIÓN CON VENTAS OFFLINE PENDIENTES (focus-gated)
@@ -1511,7 +1613,7 @@ export default function HistoryScreen() {
       {/* SUB-MÓDULO 2: RESERVAS Y STOCK APARTADO */}
       {activeTab === 'reservations' && (
         <HistoryReservationsTab
-          reservations={reservations}
+          reservations={mergedReservations}
           loadingReservations={loadingReservations}
           bottomInset={insets.bottom}
           onViewTicket={handleViewReservationTicket}

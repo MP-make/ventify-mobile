@@ -188,45 +188,90 @@ describe('Offline Reservations & Customer Catalog Offline Sync', () => {
     expect(await getOfflineReservationQueueForIdentity('user-1', 'acc-1')).toHaveLength(0);
   });
 
-  it('syncCustomersCatalog caches registered customers locally and serves them offline', async () => {
-    firestoreMocks.getDocs.mockResolvedValueOnce({
-      empty: false,
-      docs: [
-        {
-          id: 'cust-1',
-          data: () => ({
-            name: 'María López',
-            documentNumber: '12345678',
-            phone: '999888777',
-            accountId: 'acc-1',
-          }),
-        },
-        {
-          id: 'cust-2',
-          data: () => ({
-            name: 'Carlos Ruiz',
-            documentNumber: '87654321',
-            phone: '988777666',
-            accountId: 'acc-1',
-          }),
-        },
-      ],
-    });
+  it('syncCustomersCatalog caches registered customers plus historical sales/reservations clients and serves them offline', async () => {
+    firestoreMocks.getDocs
+      .mockResolvedValueOnce({
+        empty: false,
+        docs: [
+          {
+            id: 'cust-1',
+            data: () => ({
+              name: 'María López',
+              documentNumber: '12345678',
+              phone: '999888777',
+              accountId: 'acc-1',
+            }),
+          },
+          {
+            id: 'cust-2',
+            data: () => ({
+              name: 'Carlos Ruiz',
+              documentNumber: '87654321',
+              phone: '988777666',
+              accountId: 'acc-1',
+            }),
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        empty: false,
+        docs: [
+          {
+            id: 'sale-1',
+            data: () => ({
+              customerName: 'Público General',
+            }),
+          },
+          {
+            id: 'sale-2',
+            data: () => ({
+              customerName: 'Jorge Mendoza',
+              customerDocNumber: '44556677',
+              customer: { name: 'Jorge Mendoza', documentNumber: '44556677', phone: '911222333' },
+            }),
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        empty: false,
+        docs: [
+          {
+            id: 'res-1',
+            data: () => ({
+              customerName: 'Lucía Paredes',
+              customerPhone: '955444333',
+            }),
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        empty: true,
+        docs: [],
+      });
 
     const { syncCustomersCatalog, getCustomers } = await import('../crm-operations-service');
 
     const synced = await syncCustomersCatalog('acc-1');
-    expect(synced.map((c) => c.name)).toEqual(['Carlos Ruiz', 'María López']);
+    expect(synced.map((c) => c.name)).toEqual([
+      'Carlos Ruiz',
+      'Jorge Mendoza',
+      'Lucía Paredes',
+      'María López',
+    ]);
 
     // Go offline and verify getCustomers returns cached customers + supports search
     netInfoMock.isConnected = false;
     netInfoMock.isInternetReachable = false;
 
     const allOffline = await getCustomers('acc-1');
-    expect(allOffline).toHaveLength(2);
+    expect(allOffline).toHaveLength(4);
 
     const filteredOffline = await getCustomers('acc-1', '12345678');
     expect(filteredOffline).toHaveLength(1);
     expect(filteredOffline[0].name).toBe('María López');
+
+    const historicalOffline = await getCustomers('acc-1', 'Jorge');
+    expect(historicalOffline).toHaveLength(1);
+    expect(historicalOffline[0].phone).toBe('911222333');
   });
 });

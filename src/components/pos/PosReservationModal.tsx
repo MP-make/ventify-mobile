@@ -260,7 +260,10 @@ export const PosReservationModal: React.FC<PosReservationModalProps> = React.mem
           depositAmount: depositNum,
           paymentMethod: depositNum > 0 ? resDepositMethod : 'cash',
           customer: {
-            id: selectedCustomer?.id,
+            id:
+              selectedCustomer?.id && !selectedCustomer.id.startsWith('derived_')
+                ? selectedCustomer.id
+                : undefined,
             name: resCustomerName.trim(),
             phone: cleanPhone || undefined,
             documentNumber: cleanDoc || undefined,
@@ -337,7 +340,10 @@ export const PosReservationModal: React.FC<PosReservationModalProps> = React.mem
           depositPaymentMethod: depositNum > 0 ? resDepositMethod : undefined,
           status: 'pending',
           customer: {
-            id: selectedCustomer?.id,
+            id:
+              selectedCustomer?.id && !selectedCustomer.id.startsWith('derived_')
+                ? selectedCustomer.id
+                : undefined,
             name: resCustomerName.trim(),
             phone: cleanPhone || undefined,
             documentNumber: cleanDoc || undefined,

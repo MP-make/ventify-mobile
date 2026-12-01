@@ -371,9 +371,20 @@ const upsertCustomerInKV = async (accountId: string, entry: Partial<Customer> & 
   await writeCustomersToKV(accountId, next);
 };
 
+const DERIVED_GENERIC_NAMES = new Set([
+  'público general',
+  'publico general',
+  'cliente varios',
+  'clientes varios',
+  'cliente general',
+  'cliente',
+  'consumidor final',
+]);
+
 /**
  * Sincroniza el catálogo completo de clientes registrados en caché local (MMKV/AsyncStorage)
- * para uso offline en POS, Checkout, Reservas y CRM (análogo al catálogo de productos).
+ * junto con los clientes históricos de ventas, reservas y pedidos de la cuenta,
+ * para uso offline en POS, Checkout, Reservas y CRM.
  */
 export const syncCustomersCatalog = async (accountId: string): Promise<Customer[]> => {
   if (!accountId) return [];
@@ -410,6 +421,75 @@ export const syncCustomersCatalog = async (accountId: string): Promise<Customer[
         ...data,
       } as Customer;
     });
+
+    // Indexar clientes oficiales por doc y nombre para fusionar con clientes históricos de ventas/reservas
+    const byDoc = new Map<string, Customer>();
+    const byName = new Map<string, Customer>();
+    for (const c of list) {
+      const rawDoc = String((c as any).documentNumber || (c as any).dni || (c as any).ruc || '').trim().toLowerCase();
+      if (rawDoc) byDoc.set(rawDoc, c);
+      const normName = String(c.name || '').trim().toLowerCase();
+      if (normName && !byName.has(normName)) byName.set(normName, c);
+    }
+
+    const [salesSnap, resSnap, ordSnap] = await Promise.all([
+      getDocs(query(collection(db, SALES_COLLECTION), where('accountId', '==', accountId), ...applyLimit(500))).catch(() => null),
+      getDocs(query(collection(db, RESERVATIONS_COLLECTION), where('accountId', '==', accountId), ...applyLimit(300))).catch(() => null),
+      getDocs(query(collection(db, ORDERS_COLLECTION), where('accountId', '==', accountId), ...applyLimit(200))).catch(() => null),
+    ]);
+
+    const absorbHistoricalRecord = (data: any) => {
+      if (!data) return;
+      const cObj = data.customer && typeof data.customer === 'object' ? data.customer : {};
+      const rawName = String(cObj.name || data.customerName || '').trim();
+      const normName = rawName.toLowerCase();
+      if (!rawName || DERIVED_GENERIC_NAMES.has(normName)) return;
+
+      const rawDoc = String(
+        cObj.documentNumber || cObj.dni || cObj.ruc || data.customerDocNumber || data.customerDocument || ''
+      ).trim();
+      const normDoc = rawDoc.toLowerCase();
+      const rawPhone = String(cObj.phone || cObj.whatsapp || data.customerPhone || '').trim();
+      const rawAddress = String(cObj.address || data.customerAddress || '').trim();
+
+      const existing = (normDoc && byDoc.get(normDoc)) || byName.get(normName);
+      if (existing) {
+        if (rawPhone && !existing.phone) existing.phone = rawPhone;
+        if (rawAddress && !existing.address) existing.address = rawAddress;
+        if (rawDoc && !(existing as any).documentNumber) {
+          (existing as any).documentNumber = rawDoc;
+          const digits = rawDoc.replace(/\D/g, '');
+          if (digits.length === 8 && !(existing as any).dni) (existing as any).dni = digits;
+          if (digits.length === 11 && !(existing as any).ruc) (existing as any).ruc = digits;
+        }
+        return;
+      }
+
+      const digits = rawDoc.replace(/\D/g, '');
+      const key = normDoc || normName;
+      const derivedId = `derived_${encodeURIComponent(key).slice(0, 48)}`;
+      const derived: Customer = {
+        id: derivedId,
+        accountId,
+        name: rawName,
+        ...(rawDoc ? { documentNumber: rawDoc } : {}),
+        ...(digits.length === 8 ? { dni: digits } : {}),
+        ...(digits.length === 11 ? { ruc: digits } : {}),
+        ...(rawPhone ? { phone: rawPhone } : {}),
+        ...(rawAddress ? { address: rawAddress } : {}),
+        totalPurchases: 0,
+        totalSpent: 0,
+      } as Customer;
+
+      list.push(derived);
+      if (normDoc) byDoc.set(normDoc, derived);
+      byName.set(normName, derived);
+    };
+
+    salesSnap?.docs.forEach((d) => absorbHistoricalRecord(d.data()));
+    resSnap?.docs.forEach((d) => absorbHistoricalRecord(d.data()));
+    ordSnap?.docs.forEach((d) => absorbHistoricalRecord(d.data()));
+
     list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
     await writeCustomersToKV(accountId, list);
     sharedRequestCache.invalidatePrefix(`customers:${accountId}`);

@@ -71,24 +71,31 @@ const ReservationHistoryRow = React.memo<ReservationHistoryRowProps>(
               </View>
             ) : null}
           </View>
-          <View
-            style={[
-              styles.badge,
-              isPending && styles.resStatusPendingBg,
-              isCompleted && styles.resStatusCompletedBg,
-              isCancelled && styles.resStatusCancelledBg,
-            ]}
-          >
-            <Text
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            {res.isOfflinePending ? (
+              <View style={[styles.badge, { backgroundColor: '#FEF3C7' }]}>
+                <Text style={[styles.badgeText, { color: '#92400E' }]}>PENDIENTE SYNC</Text>
+              </View>
+            ) : null}
+            <View
               style={[
-                styles.badgeText,
-                isPending && styles.resStatusPendingText,
-                isCompleted && styles.resStatusCompletedText,
-                isCancelled && styles.resStatusCancelledText,
+                styles.badge,
+                isPending && styles.resStatusPendingBg,
+                isCompleted && styles.resStatusCompletedBg,
+                isCancelled && styles.resStatusCancelledBg,
               ]}
             >
-              {isCompleted ? 'ENTREGADO' : isCancelled ? 'CANCELADO' : 'PENDIENTE'}
-            </Text>
+              <Text
+                style={[
+                  styles.badgeText,
+                  isPending && styles.resStatusPendingText,
+                  isCompleted && styles.resStatusCompletedText,
+                  isCancelled && styles.resStatusCancelledText,
+                ]}
+              >
+                {isCompleted ? 'ENTREGADO' : isCancelled ? 'CANCELADO' : 'PENDIENTE'}
+              </Text>
+            </View>
           </View>
         </View>
 

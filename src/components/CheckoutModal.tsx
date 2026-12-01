@@ -1047,7 +1047,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = React.memo(({
         cashReceived: paymentCategory === 'cash' ? currentCashReceived : undefined,
         changeGiven: paymentCategory === 'cash' ? currentCashChange : undefined,
         customer: {
-          id: selectedCustomer?.id,
+          id: selectedCustomer?.id && !selectedCustomer.id.startsWith('derived_') ? selectedCustomer.id : undefined,
           name: resolvedCustomerName,
           documentNumber:
             docType === 'factura' || boletaUsesRuc ? cleanRuc : cleanDni || undefined,
@@ -1059,7 +1059,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = React.memo(({
           address: resolvedCustomerAddress,
           phone: resolvedCustomerPhone,
         },
-        customerId: selectedCustomer?.id,
+        customerId: selectedCustomer?.id && !selectedCustomer.id.startsWith('derived_') ? selectedCustomer.id : undefined,
         customerName: resolvedCustomerName,
         sessionId: activeCashSession?.sessionId || activeCashSession?.id,
         saleDate: saleTimestamp,

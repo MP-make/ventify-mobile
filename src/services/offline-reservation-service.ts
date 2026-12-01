@@ -66,7 +66,10 @@ const isPermanentReservationError = (reason: string): boolean => {
     lower.includes('stock insuficiente') ||
     lower.includes('no se encontró el producto') ||
     lower.includes('adelanto no puede superar') ||
-    lower.includes('parámetros de cuenta')
+    lower.includes('parámetros de cuenta') ||
+    lower.includes('caja cerrada') ||
+    lower.includes('ya está cerrada') ||
+    lower.includes('sesión de caja')
   );
 };
 
@@ -178,7 +181,12 @@ class OfflineReservationService {
     const now = Date.now();
     const offlineId =
       params.offlineId || `off_res_${now}_${Math.random().toString(36).slice(2, 8)}`;
-    const userId = params.userProfile?.uid || auth.currentUser?.uid || '';
+    const userId =
+      auth.currentUser?.uid ||
+      (params.userProfile?.uid && params.userProfile.uid !== 'user_pos'
+        ? params.userProfile.uid
+        : '') ||
+      '';
 
     const item: PendingOfflineReservation = {
       id: offlineId,

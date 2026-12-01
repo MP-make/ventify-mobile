@@ -81,7 +81,7 @@ import { cleanFirestoreData } from '@/lib/firebase-utils';
 import { sharedRequestCache } from '@/lib/request-cache';
 import { deriveBranchIds, deriveLowStockBranches } from '@/lib/product-branch-ids';
 import { metaKVStorage } from '@/lib/native-kv-storage';
-import { assertOnlineForWrite, checkIsOnlineLive } from '@/lib/online-guard';
+import { assertOnlineForWrite, checkIsOnlineLive, withTimeout } from '@/lib/online-guard';
 
 const CUSTOMERS_KV_CACHE_PREFIX = 'ventify_customers_cache_v1:';
 const RESERVATIONS_KV_CACHE_PREFIX = 'ventify_reservations_cache_v1:';
@@ -1677,26 +1677,30 @@ export const createReservationOrOrder = async (
     const dayEnd = dayStart + 24 * 60 * 60 * 1000 - 1;
     const coll = collection(db, RESERVATIONS_COLLECTION);
     try {
-      const topSnap = await getDocsCrmWithFallback(
-        'crm_daily_reservation_number',
-        () =>
-          query(
-            coll,
-            where('accountId', '==', accountId),
-            where('branchId', '==', branchId),
-            where('date', '>=', dayStart),
-            where('date', '<=', dayEnd),
-            orderBy('date', 'desc'),
-            ...applyLimit(1)
-          ),
-        () =>
-          query(
-            coll,
-            where('accountId', '==', accountId),
-            where('branchId', '==', branchId),
-            where('date', '>=', dayStart),
-            where('date', '<=', dayEnd)
-          )
+      const topSnap = await withTimeout(
+        getDocsCrmWithFallback(
+          'crm_daily_reservation_number',
+          () =>
+            query(
+              coll,
+              where('accountId', '==', accountId),
+              where('branchId', '==', branchId),
+              where('date', '>=', dayStart),
+              where('date', '<=', dayEnd),
+              orderBy('date', 'desc'),
+              ...applyLimit(1)
+            ),
+          () =>
+            query(
+              coll,
+              where('accountId', '==', accountId),
+              where('branchId', '==', branchId),
+              where('date', '>=', dayStart),
+              where('date', '<=', dayEnd)
+            )
+        ),
+        4_000,
+        'reservation_number_timeout'
       );
       if (!topSnap.empty) {
         let maxNumber = 0;

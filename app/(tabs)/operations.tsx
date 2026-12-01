@@ -930,7 +930,7 @@ export default function OperationsScreen() {
   }, [accountId, branchId, loadReservationsData]);
 
   useEffect(() => {
-    if (!isFocused || activeTab !== 'orders' || !accountId || !branchId) return;
+    if (!isFocused || (activeTab !== 'orders' && activeTab !== 'crm') || !accountId || !branchId) return;
     const scopeKey = `${accountId}:${branchId}`;
     if (hasLoadedReservationsRef.current === scopeKey) return;
     const task = InteractionManager.runAfterInteractions(() => {
@@ -1602,6 +1602,7 @@ export default function OperationsScreen() {
       {activeTab === 'crm' && (
         <CrmTabView
           customers={customers}
+          reservations={reservations}
           loadingCustomers={loadingCustomers}
           listContentContainerStyle={listContentContainerStyle}
           onOpenNewCustomer={handleOpenNewCustomerModal}

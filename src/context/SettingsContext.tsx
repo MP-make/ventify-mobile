@@ -1428,9 +1428,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }, 1_500);
     };
 
-    const triggerSync = (targetAccountId: string) => {
+    const triggerSync = (targetAccountId: string, force = false) => {
       runFullOfflineSyncRef
-        .current(targetAccountId)
+        .current(targetAccountId, force)
         .then((result) => {
           if (isMounted && (result?.total || 0) === 0) {
             void refreshOfflineCount();
@@ -1458,7 +1458,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           if (!isMounted || !isOnlineRef.current) return;
           void refreshOfflineCount().then((count) => {
             if (isMounted && isOnlineRef.current && count > 0) {
-              triggerSync(accountId);
+              triggerSync(accountId, true);
             }
           });
         }, 1_500);
@@ -1467,7 +1467,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         startupSyncAttemptedScopeRef.current = currentScope;
         void refreshOfflineCount().then((count) => {
           if (isMounted && isOnlineRef.current && count > 0) {
-            triggerSync(accountId);
+            triggerSync(accountId, true);
           }
         });
         triggerCustomerSync(accountId);
@@ -1495,6 +1495,18 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
     };
   }, [accountId, user?.uid, isOnline, refreshOfflineCount]);
+
+  // 2.2. Reintento periódico automático cuando hay ítems pendientes en cola y hay conexión
+  useEffect(() => {
+    if (!isOnline || !accountId || offlineQueueCount <= 0) return;
+    const retryInterval = setInterval(() => {
+      if (!isOnlineRef.current || fullSyncPromiseRef.current) return;
+      void runFullOfflineSyncRef.current(accountId, false).catch((err) => {
+        console.warn('[SettingsContext] Error en reintento periódico offline:', err);
+      });
+    }, 15_000);
+    return () => clearInterval(retryInterval);
+  }, [isOnline, accountId, offlineQueueCount]);
 
   // 3. Cada listener entrega el valor inicial y las actualizaciones sin duplicar lecturas.
   useEffect(() => {

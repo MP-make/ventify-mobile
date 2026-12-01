@@ -19,12 +19,18 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { filterCatalogIndex } from '@/lib/catalog-filters';
 import { lookupDocument } from '@/lib/dni-ruc-service';
 import { isValidDNI } from '@/lib/invoicing/types';
+import {
+  isLikelyNetworkError,
+  validateCartStockForCheckout,
+} from '@/lib/offline-stock-helpers';
 import { formatPEN, ui } from '@/lib/theme';
-import { assertOnlineForWrite } from '@/lib/online-guard';
+import { checkIsOnlineLive, withTimeout } from '@/lib/online-guard';
 import {
   createReservationOrOrder,
+  type CreateReservationOrderParams,
   type ReservationOrderItem,
 } from '@/services/crm-operations-service';
+import { enqueueOfflineReservation } from '@/services/offline-reservation-service';
 import { operationsStyles as styles } from './operationsStyles';
 import type { OperationsUserProfileRef, OperationsUserRef } from './types';
 
@@ -51,7 +57,7 @@ export const NewReservationModal = React.memo<NewReservationModalProps>(({
   role,
   onCreated,
 }) => {
-  const { catalogIndex } = useProducts();
+  const { catalogIndex, productsById } = useProducts();
   const [orderType, setOrderType] = useState<'reservation' | 'order'>('reservation');
   const [orderCustomerName, setOrderCustomerName] = useState<string>('');
   const [orderCustomerPhone, setOrderCustomerPhone] = useState<string>('');
@@ -147,12 +153,26 @@ export const NewReservationModal = React.memo<NewReservationModalProps>(({
     }
 
     if (!accountId || !branchId || !user) return;
+    const sessId = activeCashSession?.sessionId || activeCashSession?.id;
+    if (depositVal > 0 && !sessId) {
+      Alert.alert('Caja Cerrada', 'Abre una caja antes de registrar el adelanto.');
+      return;
+    }
+
+    if (orderType === 'reservation') {
+      const stockCheck = validateCartStockForCheckout(orderItems, productsById, branchId);
+      if (!stockCheck.ok) {
+        Alert.alert(
+          'Stock Insuficiente',
+          stockCheck.error || 'No hay stock disponible suficiente para reservar.'
+        );
+        return;
+      }
+    }
 
     setIsSavingReservation(true);
     try {
-      await assertOnlineForWrite('registrar una reserva o pedido');
-      const sessId = activeCashSession?.sessionId || activeCashSession?.id;
-      const reservationId = await createReservationOrOrder({
+      const reservationParams: CreateReservationOrderParams = {
         accountId,
         branchId,
         sessionId: sessId,
@@ -174,10 +194,36 @@ export const NewReservationModal = React.memo<NewReservationModalProps>(({
           email: user.email || undefined,
           role: role || undefined,
         },
-      });
+      };
+
+      let reservationId = '';
+      let savedOffline = false;
+      const online = await checkIsOnlineLive(true);
+
+      if (!online) {
+        const queued = await enqueueOfflineReservation(reservationParams);
+        reservationId = queued.offlineId;
+        savedOffline = true;
+      } else {
+        try {
+          reservationId = await withTimeout(
+            createReservationOrOrder(reservationParams),
+            25_000,
+            'Tiempo de espera agotado al guardar la reserva.'
+          );
+        } catch (netErr: any) {
+          if (!isLikelyNetworkError(netErr)) {
+            throw netErr;
+          }
+          const queued = await enqueueOfflineReservation(reservationParams);
+          reservationId = queued.offlineId;
+          savedOffline = true;
+        }
+      }
 
       const newResObj = {
         id: reservationId,
+        ...(savedOffline ? { offlineId: reservationId, isOfflinePending: true } : {}),
         accountId,
         branchId,
         type: orderType,
@@ -202,6 +248,14 @@ export const NewReservationModal = React.memo<NewReservationModalProps>(({
         createdAt: Date.now(),
       };
 
+      setOrderCustomerName('');
+      setOrderCustomerPhone('');
+      setOrderCustomerDoc('');
+      setOrderDeposit('');
+      setOrderPickupDate('');
+      setOrderNotes('');
+      setOrderItems([]);
+      setProductSearchQuery('');
       onCreated(newResObj);
     } catch (err: any) {
       Alert.alert('Error', err?.message || 'No se pudo guardar la reserva.');

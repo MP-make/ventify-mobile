@@ -53,6 +53,13 @@ import {
   subscribeOfflineCashChanges,
   type PendingOfflineCashMovement,
 } from '@/services/offline-cash-service';
+import {
+  getOfflineReservationQueueForIdentity,
+  processOfflineReservationQueue,
+  subscribeOfflineReservationChanges,
+  type PendingOfflineReservation,
+} from '@/services/offline-reservation-service';
+import { syncCustomersCatalog } from '@/services/crm-operations-service';
 import type { OfflineInventoryOperation } from '@/lib/offline-stock-helpers';
 import { assertOnlineForWrite, checkIsOnlineLive } from '@/lib/online-guard';
 
@@ -455,6 +462,7 @@ export interface OfflineStatusContextType {
   pendingOfflineSales: PendingOfflineSale[];
   pendingInventoryOps: OfflineInventoryOperation[];
   pendingCashMovements: PendingOfflineCashMovement[];
+  pendingReservations: PendingOfflineReservation[];
   quarantinedSales: QuarantinedOfflineSale[];
   quarantinedCount: number;
   isSyncingOffline: boolean;
@@ -521,6 +529,7 @@ const DEFAULT_OFFLINE_STATUS_CONTEXT: OfflineStatusContextType = {
   pendingOfflineSales: [],
   pendingInventoryOps: [],
   pendingCashMovements: [],
+  pendingReservations: [],
   quarantinedSales: [],
   quarantinedCount: 0,
   isSyncingOffline: false,
@@ -741,11 +750,15 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [pendingCashMovements, setPendingCashMovements] = useState<PendingOfflineCashMovement[]>(
     []
   );
+  const [pendingReservations, setPendingReservations] = useState<PendingOfflineReservation[]>([]);
   const [quarantinedSales, setQuarantinedSales] = useState<QuarantinedOfflineSale[]>([]);
   const [isSyncingOffline, setIsSyncingOffline] = useState<boolean>(false);
   const [lastSyncSuccessAt, setLastSyncSuccessAt] = useState<number | null>(null);
   const offlineQueueCount =
-    pendingOfflineSales.length + pendingInventoryOps.length + pendingCashMovements.length;
+    pendingOfflineSales.length +
+    pendingInventoryOps.length +
+    pendingCashMovements.length +
+    pendingReservations.length;
   const quarantinedCount = quarantinedSales.length;
   const fullSyncPromiseRef = useRef<Promise<{
     total: number;
@@ -944,10 +957,11 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const uid = user?.uid || '';
       const accId = accountId || '';
-      const [salesQueue, invQueue, cashQueue, quarSales] = await Promise.all([
+      const [salesQueue, invQueue, cashQueue, resQueue, quarSales] = await Promise.all([
         getOfflineQueue(),
         uid && accId ? getOfflineInventoryQueueForIdentity(uid, accId) : Promise.resolve([]),
         uid && accId ? getOfflineCashQueueForIdentity(uid, accId) : Promise.resolve([]),
+        uid && accId ? getOfflineReservationQueueForIdentity(uid, accId) : Promise.resolve([]),
         uid && accId ? getQuarantinedSalesForIdentity(uid, accId) : Promise.resolve([]),
       ]);
       const salesCount = applyOfflineQueueItems(salesQueue, user?.uid, accountId);
@@ -989,6 +1003,25 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
         return cashQueue;
       });
+      setPendingReservations((prev) => {
+        if (prev.length === 0 && resQueue.length === 0) return prev;
+        if (
+          prev.length === resQueue.length &&
+          prev.every((p, idx) => {
+            const n = resQueue[idx];
+            return (
+              p.id === n.id &&
+              p.retryCount === n.retryCount &&
+              p.nextRetryAt === n.nextRetryAt &&
+              p.lastErrorReason === n.lastErrorReason &&
+              p.timestamp === n.timestamp
+            );
+          })
+        ) {
+          return prev;
+        }
+        return resQueue;
+      });
       setQuarantinedSales((prev) => {
         if (prev.length === 0 && quarSales.length === 0) return prev;
         if (
@@ -1006,7 +1039,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
         return quarSales;
       });
-      return salesCount + invQueue.length + cashQueue.length;
+      return salesCount + invQueue.length + cashQueue.length + resQueue.length;
     } catch {
       return 0;
     }
@@ -1033,7 +1066,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           if (!online) {
             return { total: 0, successful: 0, quarantined: 0, retried: 0 };
           }
-          // Orden estricto: 1) Inventario (productos/stock) -> 2) Ventas -> 3) Movimientos de caja
+          // Orden estricto: 1) Inventario (productos/stock) -> 2) Ventas -> 3) Reservas -> 4) Movimientos de caja
           const invRes = await processOfflineInventoryQueue({
             accountId: targetAccountId,
             force,
@@ -1042,21 +1075,27 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             accountId: targetAccountId,
             force,
           });
+          const resRes = await processOfflineReservationQueue({
+            accountId: targetAccountId,
+            force,
+          });
           const cashRes = await processOfflineCashQueue({
             accountId: targetAccountId,
             force,
           });
 
-          const total = invRes.total + salesRes.total + cashRes.total;
-          const successful = invRes.successful + salesRes.successful + cashRes.successful;
-          const quarantined = invRes.quarantined + salesRes.quarantined;
-          const retried = invRes.retried + salesRes.retried + cashRes.failed;
+          const total = invRes.total + salesRes.total + resRes.total + cashRes.total;
+          const successful =
+            invRes.successful + salesRes.successful + resRes.successful + cashRes.successful;
+          const quarantined = invRes.quarantined + salesRes.quarantined + resRes.quarantined;
+          const retried =
+            invRes.retried + salesRes.retried + resRes.failed + cashRes.failed;
 
           if (successful > 0) {
             setLastSyncSuccessAt(Date.now());
           }
           await refreshOfflineCountRef.current();
-          if (salesRes.successful > 0 || cashRes.successful > 0) {
+          if (salesRes.successful > 0 || resRes.successful > 0 || cashRes.successful > 0) {
             refreshCashStatusRef.current();
           }
 
@@ -1336,6 +1375,10 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!isMounted) return;
       void refreshOfflineCountRef.current();
     });
+    const unsubscribeReservationQueue = subscribeOfflineReservationChanges(() => {
+      if (!isMounted) return;
+      void refreshOfflineCountRef.current();
+    });
 
     const appStateSubscription =
       typeof AppState?.addEventListener === 'function'
@@ -1361,6 +1404,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       unsubscribeQueue();
       unsubscribeInvQueue();
       unsubscribeCashQueue();
+      unsubscribeReservationQueue();
       appStateSubscription?.remove?.();
     };
   }, [applyOfflineQueueItems]);
@@ -1369,6 +1413,20 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   useEffect(() => {
     let isMounted = true;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let customerSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const triggerCustomerSync = (targetAccountId: string) => {
+      if (customerSyncTimer) {
+        clearTimeout(customerSyncTimer);
+      }
+      customerSyncTimer = setTimeout(() => {
+        customerSyncTimer = null;
+        if (!isMounted || !isOnlineRef.current) return;
+        void syncCustomersCatalog(targetAccountId).catch((err) => {
+          console.warn('[SettingsContext] Error sincronizando catálogo de clientes:', err);
+        });
+      }, 1_500);
+    };
 
     const triggerSync = (targetAccountId: string) => {
       runFullOfflineSyncRef
@@ -1404,6 +1462,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             }
           });
         }, 1_500);
+        triggerCustomerSync(accountId);
       } else if (startupSyncAttemptedScopeRef.current !== currentScope || scopeChanged) {
         startupSyncAttemptedScopeRef.current = currentScope;
         void refreshOfflineCount().then((count) => {
@@ -1411,6 +1470,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             triggerSync(accountId);
           }
         });
+        triggerCustomerSync(accountId);
       }
     } else {
       if (!accountId) {
@@ -1428,6 +1488,10 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
+      }
+      if (customerSyncTimer) {
+        clearTimeout(customerSyncTimer);
+        customerSyncTimer = null;
       }
     };
   }, [accountId, user?.uid, isOnline, refreshOfflineCount]);
@@ -2670,6 +2734,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       pendingOfflineSales,
       pendingInventoryOps,
       pendingCashMovements,
+      pendingReservations,
       quarantinedSales,
       quarantinedCount,
       isSyncingOffline,
@@ -2683,6 +2748,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       pendingOfflineSales,
       pendingInventoryOps,
       pendingCashMovements,
+      pendingReservations,
       quarantinedSales,
       quarantinedCount,
       isSyncingOffline,

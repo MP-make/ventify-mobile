@@ -16,19 +16,26 @@ import { CalendarClock, Search, X } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import { useAuthSession } from '@/context/AuthContext';
 import { useCart } from '@/context/CartContext';
+import { useProductsActions } from '@/context/ProductsContext';
 import { useCashSession } from '@/context/SettingsContext';
 import {
   createReservationOrOrder,
   getCustomers,
   syncCustomerContactInfo,
+  type CreateReservationOrderParams,
 } from '@/services/crm-operations-service';
-import { sharedRequestCache } from '@/lib/request-cache';
+import { enqueueOfflineReservation } from '@/services/offline-reservation-service';
 import { lookupDocument } from '@/lib/dni-ruc-service';
 import { isValidDNI } from '@/lib/invoicing/types';
 import { parseNormalizedDecimal } from '@/lib/product-search';
-import { reservationCartLines } from '@/lib/presentation-parity';
+import { presentationFactor, reservationCartLines } from '@/lib/presentation-parity';
+import {
+  createProductLookup,
+  isLikelyNetworkError,
+  validateCartStockForCheckout,
+} from '@/lib/offline-stock-helpers';
 import { formatPEN, ui } from '@/lib/theme';
-import { assertOnlineForWrite } from '@/lib/online-guard';
+import { checkIsOnlineLive, withTimeout } from '@/lib/online-guard';
 import type { Customer } from '@/types';
 import { posStyles as styles } from './posStyles';
 
@@ -43,6 +50,7 @@ export const PosReservationModal: React.FC<PosReservationModalProps> = React.mem
     const { accountId, branchId, user, userProfile } = useAuthSession();
     const { activeCashSession } = useCashSession();
     const { items, total, totalAmount, clearCart } = useCart();
+    const { getProductById } = useProductsActions();
 
     const safeTotal = totalAmount ?? total ?? 0;
 
@@ -73,8 +81,7 @@ export const PosReservationModal: React.FC<PosReservationModalProps> = React.mem
       if (!visible || !showCustomerPicker || !accountId) return;
       let active = true;
       setLoadingCustomers(true);
-      sharedRequestCache
-        .getOrLoad(`customers:${accountId}`, 180_000, () => getCustomers(accountId))
+      getCustomers(accountId)
         .then((list) => {
           if (active) setCustomersList(list || []);
         })
@@ -217,7 +224,22 @@ export const PosReservationModal: React.FC<PosReservationModalProps> = React.mem
 
       try {
         if (!accountId || !branchId) throw new Error('No se pudo determinar la cuenta y sucursal.');
-        await assertOnlineForWrite('registrar una reserva');
+        const sessionId = activeCashSession?.sessionId || (activeCashSession as any)?.id;
+        if (depositNum > 0 && !sessionId) {
+          Alert.alert('Caja Cerrada', 'Abre una caja antes de registrar el adelanto.');
+          return;
+        }
+
+        const stockCheck = validateCartStockForCheckout(
+          items,
+          createProductLookup(getProductById),
+          branchId
+        );
+        if (!stockCheck.ok) {
+          Alert.alert('Stock Insuficiente', stockCheck.error || 'No hay stock disponible suficiente para reservar.');
+          return;
+        }
+
         setIsSavingRes(true);
         const days = parseInt(resDays, 10) || 7;
         const pickupDate = new Date();
@@ -225,19 +247,23 @@ export const PosReservationModal: React.FC<PosReservationModalProps> = React.mem
         const pad = (n: number) => String(n).padStart(2, '0');
         const pickupDateStr = `${pickupDate.getFullYear()}-${pad(pickupDate.getMonth() + 1)}-${pad(pickupDate.getDate())}`;
 
-        const reservationId = await createReservationOrOrder({
+        const cleanPhone = resCustomerPhone.trim();
+        const cleanDoc = resCustomerDoc.trim();
+        const cleanDigits = cleanDoc.replace(/\D/g, '');
+        const reservationParams: CreateReservationOrderParams = {
           accountId,
           branchId,
-          sessionId: activeCashSession?.sessionId || (activeCashSession as any)?.id,
+          sessionId,
           type: 'reservation',
           items: reservationCartLines(items),
           total: safeTotal,
           depositAmount: depositNum,
           paymentMethod: depositNum > 0 ? resDepositMethod : 'cash',
           customer: {
+            id: selectedCustomer?.id,
             name: resCustomerName.trim(),
-            phone: resCustomerPhone.trim() || undefined,
-            documentNumber: resCustomerDoc.trim() || undefined,
+            phone: cleanPhone || undefined,
+            documentNumber: cleanDoc || undefined,
           },
           pickupDate: pickupDateStr,
           notes: resNotes.trim() || undefined,
@@ -246,27 +272,55 @@ export const PosReservationModal: React.FC<PosReservationModalProps> = React.mem
             displayName: userProfile?.displayName || user?.displayName || 'Vendedor',
             email: user?.email || '',
           },
-        });
+        };
+
+        const phoneSyncInfo = cleanPhone
+          ? {
+              customerId: selectedCustomer?.id,
+              name: resCustomerName.trim(),
+              documentNumber: cleanDoc || undefined,
+              dni: cleanDigits.length === 8 ? cleanDigits : undefined,
+              ruc: cleanDigits.length === 11 ? cleanDigits : undefined,
+              phone: cleanPhone,
+            }
+          : undefined;
+
+        let reservationId = '';
+        let savedOffline = false;
+        const online = await checkIsOnlineLive(true);
+
+        if (!online) {
+          const queued = await enqueueOfflineReservation(reservationParams, phoneSyncInfo);
+          reservationId = queued.offlineId;
+          savedOffline = true;
+        } else {
+          try {
+            reservationId = await withTimeout(
+              createReservationOrOrder(reservationParams),
+              25_000,
+              'Tiempo de espera agotado al registrar la reserva.'
+            );
+            if (phoneSyncInfo) {
+              void syncCustomerContactInfo({
+                accountId,
+                ...phoneSyncInfo,
+              });
+            }
+          } catch (netErr: any) {
+            if (!isLikelyNetworkError(netErr)) {
+              throw netErr;
+            }
+            const queued = await enqueueOfflineReservation(reservationParams, phoneSyncInfo);
+            reservationId = queued.offlineId;
+            savedOffline = true;
+          }
+        }
 
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-        const cleanPhone = resCustomerPhone.trim();
-        const cleanDoc = resCustomerDoc.trim();
-        const cleanDigits = cleanDoc.replace(/\D/g, '');
-        if (cleanPhone) {
-          void syncCustomerContactInfo({
-            accountId,
-            customerId: selectedCustomer?.id,
-            name: resCustomerName.trim(),
-            documentNumber: cleanDoc || undefined,
-            dni: cleanDigits.length === 8 ? cleanDigits : undefined,
-            ruc: cleanDigits.length === 11 ? cleanDigits : undefined,
-            phone: cleanPhone,
-          });
-        }
-
         const newResObj = {
           id: reservationId,
+          ...(savedOffline ? { offlineId: reservationId, isOfflinePending: true } : {}),
           accountId,
           branchId,
           type: 'reservation',
@@ -275,6 +329,7 @@ export const PosReservationModal: React.FC<PosReservationModalProps> = React.mem
             productName: it.name,
             quantity: it.quantity,
             price: it.price,
+            presentationQty: presentationFactor(it),
           })),
           total: safeTotal,
           depositAmount: depositNum,
@@ -282,9 +337,10 @@ export const PosReservationModal: React.FC<PosReservationModalProps> = React.mem
           depositPaymentMethod: depositNum > 0 ? resDepositMethod : undefined,
           status: 'pending',
           customer: {
+            id: selectedCustomer?.id,
             name: resCustomerName.trim(),
-            phone: resCustomerPhone.trim() || undefined,
-            documentNumber: resCustomerDoc.trim() || undefined,
+            phone: cleanPhone || undefined,
+            documentNumber: cleanDoc || undefined,
           },
           pickupDate: pickupDateStr,
           notes: resNotes.trim() || undefined,
@@ -311,6 +367,7 @@ export const PosReservationModal: React.FC<PosReservationModalProps> = React.mem
       activeCashSession,
       branchId,
       clearCart,
+      getProductById,
       items,
       onCreated,
       resCustomerDoc,

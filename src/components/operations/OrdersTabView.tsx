@@ -93,6 +93,14 @@ const ReservationCardItem = React.memo<ReservationCardItemProps>(
                   : 'PENDIENTE'}
               </Text>
             </View>
+
+            {(item as any).isOfflinePending ? (
+              <View style={[styles.statusBadge, { backgroundColor: '#FEF3C7' }]}>
+                <Text style={[styles.statusBadgeText, { color: '#92400E' }]}>
+                  PENDIENTE SYNC
+                </Text>
+              </View>
+            ) : null}
           </View>
 
           <Text style={styles.resClientName}>

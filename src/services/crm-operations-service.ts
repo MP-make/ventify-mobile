@@ -21,6 +21,7 @@ import {
   orderBy,
   getDocs,
   limit,
+  startAfter,
   setDoc,
   updateDoc,
   type DocumentData,
@@ -83,6 +84,7 @@ import { metaKVStorage } from '@/lib/native-kv-storage';
 import { assertOnlineForWrite, checkIsOnlineLive } from '@/lib/online-guard';
 
 const CUSTOMERS_KV_CACHE_PREFIX = 'ventify_customers_cache_v1:';
+const RESERVATIONS_KV_CACHE_PREFIX = 'ventify_reservations_cache_v1:';
 
 const CRM_CUSTOMERS_CACHE_TTL_MS = 60_000;
 const missingCrmIndexes = new Set<string>();
@@ -238,6 +240,7 @@ export interface CreateReservationOrderParams {
   accountId: string;
   branchId: string;
   sessionId?: string;
+  offlineId?: string;
   type: 'reservation' | 'order';
   items: ReservationOrderItem[];
   total: number;
@@ -328,27 +331,104 @@ export interface AskVentyAIParams {
 // 1. GESTIÓN DE CLIENTES Y FIADOS
 // ============================================================================
 
+const readCustomersFromKV = async (accountId: string): Promise<Customer[]> => {
+  if (!accountId) return [];
+  const kvKey = `${CUSTOMERS_KV_CACHE_PREFIX}${accountId}`;
+  try {
+    const raw = await metaKVStorage.getItem(kvKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeCustomersToKV = async (accountId: string, list: Customer[]): Promise<void> => {
+  if (!accountId) return;
+  const kvKey = `${CUSTOMERS_KV_CACHE_PREFIX}${accountId}`;
+  try {
+    await metaKVStorage.setItem(kvKey, JSON.stringify(list));
+  } catch {}
+};
+
+const upsertCustomerInKV = async (accountId: string, entry: Partial<Customer> & { id: string }): Promise<void> => {
+  if (!accountId || !entry.id) return;
+  const current = await readCustomersFromKV(accountId);
+  const idx = current.findIndex((c) => c.id === entry.id);
+  const next = [...current];
+  if (idx >= 0) {
+    next[idx] = { ...next[idx], ...entry } as Customer;
+  } else {
+    next.push({
+      totalPurchases: 0,
+      totalSpent: 0,
+      name: '',
+      ...entry,
+    } as Customer);
+  }
+  next.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  await writeCustomersToKV(accountId, next);
+};
+
+/**
+ * Sincroniza el catálogo completo de clientes registrados en caché local (MMKV/AsyncStorage)
+ * para uso offline en POS, Checkout, Reservas y CRM (análogo al catálogo de productos).
+ */
+export const syncCustomersCatalog = async (accountId: string): Promise<Customer[]> => {
+  if (!accountId) return [];
+  const online = await checkIsOnlineLive(true);
+  if (!online) {
+    return readCustomersFromKV(accountId);
+  }
+
+  try {
+    const coll = collection(db, CUSTOMERS_COLLECTION);
+    const PAGE_SIZE = 500;
+    const MAX_PAGES = 20;
+    const allDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+    let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const q: Query<DocumentData> = lastDoc
+        ? query(coll, where('accountId', '==', accountId), startAfter(lastDoc), ...applyLimit(PAGE_SIZE))
+        : query(coll, where('accountId', '==', accountId), ...applyLimit(PAGE_SIZE));
+      const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+      if (snap.empty) break;
+      allDocs.push(...snap.docs);
+      if (snap.docs.length < PAGE_SIZE) break;
+      lastDoc = snap.docs[snap.docs.length - 1];
+    }
+
+    const list: Customer[] = allDocs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: data.name || '',
+        totalPurchases: data.totalPurchases || 0,
+        totalSpent: data.totalSpent || 0,
+        ...data,
+      } as Customer;
+    });
+    list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    await writeCustomersToKV(accountId, list);
+    sharedRequestCache.invalidatePrefix(`customers:${accountId}`);
+    return list;
+  } catch (err) {
+    console.warn('[CRMService] Error sincronizando catálogo de clientes:', err);
+    return readCustomersFromKV(accountId);
+  }
+};
+
 /**
  * Obtiene la lista de clientes de la cuenta, con soporte para búsqueda por texto
  */
 export const getCustomers = async (
   accountId: string,
   searchTerm?: string,
-  maxResults = 150
+  maxResults = 500
 ): Promise<Customer[]> => {
   if (!accountId) return [];
-
-  const kvKey = `${CUSTOMERS_KV_CACHE_PREFIX}${accountId}`;
-  const readCachedCustomers = async (): Promise<Customer[]> => {
-    try {
-      const raw = await metaKVStorage.getItem(kvKey);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  };
 
   try {
     const cacheKey = `customers:${accountId}:${maxResults}`;
@@ -356,7 +436,7 @@ export const getCustomers = async (
     let customers: Customer[];
 
     if (!online) {
-      customers = await readCachedCustomers();
+      customers = await readCustomersFromKV(accountId);
     } else {
       customers = await sharedRequestCache.getOrLoad(
         cacheKey,
@@ -378,7 +458,7 @@ export const getCustomers = async (
           });
           list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
           if (list.length > 0 || (snapshot as any).metadata?.fromCache !== true) {
-            void metaKVStorage.setItem(kvKey, JSON.stringify(list));
+            void writeCustomersToKV(accountId, list);
           }
           return list;
         }
@@ -400,7 +480,7 @@ export const getCustomers = async (
     return customers;
   } catch (err) {
     console.error('[CRMService] Error obteniendo clientes:', err);
-    return readCachedCustomers();
+    return readCustomersFromKV(accountId);
   }
 };
 
@@ -454,6 +534,11 @@ export const saveCustomer = async (
   }
 
   sharedRequestCache.invalidatePrefix(`customers:${customer.accountId}`);
+  void upsertCustomerInKV(customer.accountId, {
+    ...payload,
+    id: customerId,
+    updatedAt: Date.now(),
+  });
   return customerId;
 };
 
@@ -524,6 +609,11 @@ export const syncCustomerContactInfo = async (params: {
         updates.updatedAt = serverTimestamp();
         await updateDoc(doc(db, CUSTOMERS_COLLECTION, matched.id), updates);
         sharedRequestCache.invalidatePrefix(`customers:${accountId}`);
+        void upsertCustomerInKV(accountId, {
+          id: matched.id,
+          ...(updates.phone !== undefined ? { phone: updates.phone } : {}),
+          ...(updates.address !== undefined ? { address: updates.address } : {}),
+        });
       }
       return matched.id;
     }
@@ -1226,6 +1316,36 @@ export const recalculateCustomerDebt = async (
 // 2. GESTIÓN DE PEDIDOS Y RESERVAS
 // ============================================================================
 
+const readReservationsFromKV = async (
+  accountId: string,
+  branchId: string,
+  type?: 'reservation' | 'order'
+): Promise<ReservationOrder[]> => {
+  if (!accountId || !branchId) return [];
+  const kvKey = `${RESERVATIONS_KV_CACHE_PREFIX}${accountId}:${branchId}`;
+  try {
+    const raw = await metaKVStorage.getItem(kvKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return type ? parsed.filter((r: any) => r?.type === type) : parsed;
+  } catch {
+    return [];
+  }
+};
+
+const writeReservationsToKV = async (
+  accountId: string,
+  branchId: string,
+  list: ReservationOrder[]
+): Promise<void> => {
+  if (!accountId || !branchId) return;
+  const kvKey = `${RESERVATIONS_KV_CACHE_PREFIX}${accountId}:${branchId}`;
+  try {
+    await metaKVStorage.setItem(kvKey, JSON.stringify(list));
+  } catch {}
+};
+
 /**
  * Consulta pedidos y reservas de la sucursal
  */
@@ -1239,6 +1359,11 @@ export const getReservationsAndOrders = async (
   const maxResults = typeof typeOrMaxResults === 'number' ? typeOrMaxResults : (optionalMaxResults || 60);
 
   try {
+    const online = await checkIsOnlineLive(true);
+    if (!online) {
+      return readReservationsFromKV(accountId, branchId, type);
+    }
+
     const fetchCol = async (colName: string, t: 'reservation' | 'order'): Promise<ReservationOrder[]> => {
       const coll = collection(db, colName);
       let snap;
@@ -1284,10 +1409,14 @@ export const getReservationsAndOrders = async (
       return tB - tA;
     });
 
+    if (!type) {
+      void writeReservationsToKV(accountId, branchId, results);
+    }
+
     return results;
   } catch (err) {
     console.error('[CRMService] Error obteniendo reservas y pedidos:', err);
-    return [];
+    return readReservationsFromKV(accountId, branchId, type);
   }
 };
 
@@ -1333,7 +1462,9 @@ export const createReservationOrOrder = async (
   }
 
   const targetColl = type === 'order' ? ORDERS_COLLECTION : RESERVATIONS_COLLECTION;
-  const docRef = doc(collection(db, targetColl));
+  const docRef = data.offlineId
+    ? doc(db, targetColl, data.offlineId)
+    : doc(collection(db, targetColl));
   const reservationId = docRef.id;
 
   const normTotal = Math.round(total * 100) / 100;
@@ -1395,10 +1526,15 @@ export const createReservationOrOrder = async (
     const productRefs = requirements.map((requirement) => doc(db, PRODUCTS_COLLECTION, requirement.productId));
     const sessionRef = normDeposit > 0 && sessionId ? doc(db, CASH_SESSIONS_COLLECTION, sessionId) : null;
 
-    const [productSnaps, sSnap] = await Promise.all([
+    const [existingResSnap, productSnaps, sSnap] = await Promise.all([
+      data.offlineId ? tx.get(docRef) : Promise.resolve(null),
       Promise.all(productRefs.map((pRef) => tx.get(pRef))),
       sessionRef ? tx.get(sessionRef) : Promise.resolve(null),
     ]);
+
+    if (existingResSnap?.exists()) {
+      return;
+    }
 
     const productReads: Array<{ pRef: any; pSnap: any; unitsToReserve: number }> = [];
     for (let i = 0; i < requirements.length; i += 1) {
@@ -2351,6 +2487,7 @@ export const askVentyAI = async (
 };
 
 export default {
+  syncCustomersCatalog,
   getCustomers,
   saveCustomer,
   syncCustomerContactInfo,

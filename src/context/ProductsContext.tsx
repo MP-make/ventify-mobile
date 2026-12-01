@@ -45,6 +45,11 @@ import {
   subscribeOfflineInventoryChanges,
 } from '@/services/offline-inventory-service';
 import {
+  getOfflineReservationQueue,
+  subscribeOfflineReservationChanges,
+  type PendingOfflineReservation,
+} from '@/services/offline-reservation-service';
+import {
   findProductByBarcode,
   getBranchStock,
   getAvailableStock,
@@ -636,6 +641,7 @@ export const ProductsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const inactiveProductsRef = useRef<Map<string, Product>>(new Map());
   const pendingOfflineSalesRef = useRef<PendingOfflineSale[]>([]);
   const pendingInventoryOpsRef = useRef<OfflineInventoryOperation[]>([]);
+  const pendingOfflineReservationsRef = useRef<PendingOfflineReservation[]>([]);
   const projectionMapRef = useRef<Map<string, Product>>(new Map());
   const projectedCreatedIdsRef = useRef<Set<string>>(new Set());
   const projectedAffectedIdsRef = useRef<Set<string>>(new Set());
@@ -732,7 +738,8 @@ export const ProductsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       pendingOfflineSalesRef.current,
       pendingInventoryOpsRef.current,
       effectiveBranchIdRef.current,
-      accountIdRef.current || undefined
+      accountIdRef.current || undefined,
+      pendingOfflineReservationsRef.current
     );
     projectionMapRef.current = res.overlayProducts;
     projectedCreatedIdsRef.current = res.createdIds;
@@ -827,7 +834,8 @@ export const ProductsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     if (
       pendingOfflineSalesRef.current.length > 0 ||
-      pendingInventoryOpsRef.current.length > 0
+      pendingInventoryOpsRef.current.length > 0 ||
+      pendingOfflineReservationsRef.current.length > 0
     ) {
       recomputeOfflineProjectionsSync();
     } else {
@@ -879,7 +887,8 @@ export const ProductsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const prevAffected = new Set(projectedAffectedIdsRef.current);
       if (
         pendingOfflineSalesRef.current.length > 0 ||
-        pendingInventoryOpsRef.current.length > 0
+        pendingInventoryOpsRef.current.length > 0 ||
+        pendingOfflineReservationsRef.current.length > 0
       ) {
         recomputeOfflineProjectionsSync();
       } else {
@@ -1113,11 +1122,20 @@ export const ProductsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       rebuildOfflineOverlayRef.current();
     });
 
+    const unsubReservationQueue = subscribeOfflineReservationChanges((event) => {
+      if (!mounted) return;
+      if (Array.isArray(event.items)) {
+        pendingOfflineReservationsRef.current = event.items;
+      }
+      rebuildOfflineOverlayRef.current();
+    });
+
     return () => {
       mounted = false;
       unsubSalesQueue();
       unsubItemSynced();
       unsubInventoryQueue();
+      unsubReservationQueue();
     };
   }, [applyAuthoritativeStockUpdates, mapSnapshotDoc]);
 
@@ -1202,10 +1220,12 @@ export const ProductsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const queuesReadyPromise = Promise.all([
       getOfflineQueue().catch(() => pendingOfflineSalesRef.current),
       getOfflineInventoryQueue().catch(() => pendingInventoryOpsRef.current),
-    ]).then(([salesItems, invItems]) => {
+      getOfflineReservationQueue().catch(() => pendingOfflineReservationsRef.current),
+    ]).then(([salesItems, invItems, resItems]) => {
       if (!isCurrent()) return;
       pendingOfflineSalesRef.current = salesItems;
       pendingInventoryOpsRef.current = invItems;
+      pendingOfflineReservationsRef.current = resItems;
     });
     hydrateQueuesPromiseRef.current = queuesReadyPromise;
 
@@ -1361,7 +1381,8 @@ export const ProductsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const syncPendingOverlayToEffectiveRefs = () => {
       if (
         pendingOfflineSalesRef.current.length === 0 &&
-        pendingInventoryOpsRef.current.length === 0
+        pendingInventoryOpsRef.current.length === 0 &&
+        pendingOfflineReservationsRef.current.length === 0
       ) {
         if (projectedAffectedIdsRef.current.size > 0) {
           const prev = new Set(projectedAffectedIdsRef.current);

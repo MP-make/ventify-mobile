@@ -68,6 +68,7 @@ import {
 import { offlineSyncService } from '@/services/offline-sync-service';
 import { offlineInventoryService } from '@/services/offline-inventory-service';
 import { offlineCashService } from '@/services/offline-cash-service';
+import { offlineReservationService } from '@/services/offline-reservation-service';
 import {
   PIN_MIN_LENGTH,
   createStoredPinRecord,
@@ -2205,6 +2206,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       offlineSyncService.cancelPendingWork();
       offlineInventoryService.cancelPendingWork();
       offlineCashService.cancelPendingWork();
+      offlineReservationService.cancelPendingWork();
       await signOut(auth);
       lastSessionRef.current = { uid: null, accountId: null };
       identityRef.current = ':';

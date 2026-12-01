@@ -1,5 +1,6 @@
 import type { CartItem, Product, ProductVariant } from '@/types';
 import type { PendingOfflineSale } from '@/services/offline-sync-service';
+import type { PendingOfflineReservation } from '@/services/offline-reservation-service';
 import { deriveBranchIds, deriveLowStockBranches } from '@/lib/product-branch-ids';
 import { presentationFactor } from '@/lib/presentation-parity';
 import {
@@ -203,7 +204,8 @@ export function computeOfflineProductProjections(
   pendingSales: readonly PendingOfflineSale[],
   pendingInventoryOps: readonly OfflineInventoryOperation[],
   fallbackBranchId: string = 'main',
-  accountId?: string
+  accountId?: string,
+  pendingReservations: readonly PendingOfflineReservation[] = []
 ): OfflineProductProjectionsResult {
   const workingMap = new Map<string, Product>();
   const createdIds = new Set<string>();
@@ -422,6 +424,43 @@ export function computeOfflineProductProjections(
 
       workingMap.set(productId, cloneProductWithStock(current, nextStock, nextVariants));
       affectedIds.add(productId);
+    }
+  }
+
+  for (const res of pendingReservations) {
+    const payload = res?.payload;
+    if (!payload || payload.type !== 'reservation') continue;
+    if (accountId && payload.accountId && payload.accountId !== accountId) continue;
+
+    const resItems = Array.isArray(payload.items) ? payload.items : [];
+    if (resItems.length === 0) continue;
+
+    const resBranchId = String(payload.branchId || fallbackBranchId || 'main');
+    for (const rawItem of resItems) {
+      if (!rawItem || (rawItem as any).isCustomProduct) continue;
+      const baseProductId = resolveItemBaseProductId(rawItem, workingOrBaseLookup);
+      if (!baseProductId) continue;
+      const current = getWorkingProduct(baseProductId);
+      if (!current) continue;
+
+      const units = resolveItemBaseUnits(rawItem);
+      if (units <= 0) continue;
+
+      const nextStock = normalizeStockMap(current.stock, resBranchId);
+      const branchKey = resolveProductStockBranchKey(nextStock, resBranchId);
+      const prevReservedMap =
+        current.reservedStock && typeof current.reservedStock === 'object'
+          ? { ...current.reservedStock }
+          : {};
+      const curReserved = Number(prevReservedMap[branchKey] ?? prevReservedMap[resBranchId] ?? 0);
+      prevReservedMap[branchKey] = round4(curReserved + units);
+
+      workingMap.set(baseProductId, {
+        ...current,
+        reservedStock: prevReservedMap,
+        lowStockBranches: deriveLowStockBranches(nextStock, prevReservedMap),
+      });
+      affectedIds.add(baseProductId);
     }
   }
 

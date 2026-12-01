@@ -65,6 +65,12 @@ import {
   type OpenFiado,
   type ReservationOrder,
 } from '@/services/crm-operations-service';
+import {
+  cancelPendingOfflineReservation,
+  getOfflineReservationQueueForIdentity,
+  subscribeOfflineReservationChanges,
+  type PendingOfflineReservation,
+} from '@/services/offline-reservation-service';
 
 import { FinancialPnlModal } from '@/components/FinancialPnlModal';
 import { PayrollUsersModal } from '@/components/PayrollUsersModal';
@@ -849,17 +855,51 @@ export default function OperationsScreen() {
     return () => task.cancel();
   }, [isFocused, activeTab, accountId, isOnline, lastSyncSuccessAt, loadCustomersData]);
 
+  const mapPendingReservationToOrder = useCallback(
+    (q: PendingOfflineReservation): ReservationOrder & { isOfflinePending: true; offlineId: string } => ({
+      id: q.offlineId,
+      offlineId: q.offlineId,
+      isOfflinePending: true,
+      accountId: q.accountId,
+      branchId: q.branchId,
+      type: q.payload.type,
+      items: q.payload.items,
+      total: q.payload.total,
+      depositAmount: q.payload.depositAmount,
+      remainingAmount: Math.max(0, q.payload.total - q.payload.depositAmount),
+      status: 'pending',
+      customer: q.payload.customer,
+      customerName: q.payload.customer?.name,
+      customerPhone: q.payload.customer?.phone,
+      customerDocument: q.payload.customer?.documentNumber,
+      pickupDate: q.payload.pickupDate,
+      notes: q.payload.notes,
+      createdBy: q.userId || q.payload.userProfile?.uid || '',
+      createdAt: q.timestamp,
+    }),
+    []
+  );
+
   const loadReservationsData = useCallback(async () => {
     if (!accountId || !branchId) return;
-    if (!isOnlineRef.current) {
-      setLoadingReservations(false);
-      return;
-    }
     const scopeKey = `${accountId}:${branchId}`;
     setLoadingReservations(true);
     try {
-      const data = await getReservationsAndOrders(accountId, branchId);
-      setReservations(data);
+      const [remoteOrCached, pendingQueue] = await Promise.all([
+        getReservationsAndOrders(accountId, branchId),
+        user?.uid
+          ? getOfflineReservationQueueForIdentity(user.uid, accountId)
+          : Promise.resolve([]),
+      ]);
+      const pendingForBranch = pendingQueue
+        .filter((q) => q.branchId === branchId)
+        .map(mapPendingReservationToOrder);
+      const existingIds = new Set(remoteOrCached.map((r) => r.id));
+      const merged = [
+        ...pendingForBranch.filter((p) => !existingIds.has(p.id)),
+        ...remoteOrCached,
+      ];
+      setReservations(merged);
       if (isOnlineRef.current) {
         hasLoadedReservationsRef.current = scopeKey;
       }
@@ -869,7 +909,15 @@ export default function OperationsScreen() {
     } finally {
       setLoadingReservations(false);
     }
-  }, [accountId, branchId]);
+  }, [accountId, branchId, user?.uid, mapPendingReservationToOrder]);
+
+  useEffect(() => {
+    if (!accountId || !branchId) return;
+    const unsub = subscribeOfflineReservationChanges(() => {
+      void loadReservationsData();
+    });
+    return unsub;
+  }, [accountId, branchId, loadReservationsData]);
 
   useEffect(() => {
     if (!isFocused || activeTab !== 'orders' || !accountId || !branchId) return;
@@ -1172,11 +1220,42 @@ export default function OperationsScreen() {
     setOrderTicketModalOpen(false);
   }, []);
 
-  const handleCancelReservationCard = useCallback((item: ReservationOrder) => {
-    setCancellationTarget(item);
-  }, []);
+  const handleCancelReservationCard = useCallback(
+    (item: ReservationOrder) => {
+      if ((item as any).isOfflinePending) {
+        Alert.alert(
+          'Cancelar reserva pendiente',
+          'Esta reserva aún no se sincronizó con la nube. ¿Deseas eliminarla de la cola offline?',
+          [
+            { text: 'Volver', style: 'cancel' },
+            {
+              text: 'Eliminar',
+              style: 'destructive',
+              onPress: () => {
+                void cancelPendingOfflineReservation((item as any).offlineId || item.id).then(
+                  () => {
+                    void loadReservationsData();
+                  }
+                );
+              },
+            },
+          ]
+        );
+        return;
+      }
+      setCancellationTarget(item);
+    },
+    [loadReservationsData]
+  );
 
   const handleDeliverReservationCard = useCallback((item: ReservationOrder) => {
+    if ((item as any).isOfflinePending) {
+      Alert.alert(
+        'Reserva sin sincronizar',
+        'Conéctate a internet para sincronizar esta reserva antes de entregarla.'
+      );
+      return;
+    }
     setCompletionTarget(item);
   }, []);
 
@@ -1257,6 +1336,13 @@ export default function OperationsScreen() {
 
   const handleApproveOrder = useCallback(
     (item: ReservationOrder) => {
+      if ((item as any).isOfflinePending) {
+        Alert.alert(
+          'Pedido sin sincronizar',
+          'Conéctate a internet para sincronizar este pedido antes de aprobarlo.'
+        );
+        return;
+      }
       Alert.alert(
         '¿Aprobar pedido?',
         'Se reservará el stock de catálogo para iniciar su preparación.',

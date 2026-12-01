@@ -56,6 +56,15 @@ import {
   type QuarantinedOfflineSale,
 } from '@/services/offline-sync-service';
 import {
+  cancelPendingOfflineReservation,
+  getOfflineReservationQueueForIdentity,
+  getQuarantinedReservationsForIdentity,
+  removeQuarantinedReservation,
+  retryQuarantinedReservation,
+  type PendingOfflineReservation,
+  type QuarantinedOfflineReservation,
+} from '@/services/offline-reservation-service';
+import {
   DEFAULT_PRINTER_CONFIG,
   getPrinterConfig,
   printTicketPDF,
@@ -74,8 +83,10 @@ type OfflineModalRow =
   | { kind: 'pending_sale'; key: string; data: PendingOfflineSale }
   | { kind: 'pending_inventory'; key: string; data: OfflineInventoryOperation }
   | { kind: 'pending_cash'; key: string; data: PendingOfflineCashMovement }
+  | { kind: 'pending_reservation'; key: string; data: PendingOfflineReservation }
   | { kind: 'quarantined_sale'; key: string; data: QuarantinedOfflineSale }
-  | { kind: 'quarantined_inventory'; key: string; data: QuarantinedInventoryOp };
+  | { kind: 'quarantined_inventory'; key: string; data: QuarantinedInventoryOp }
+  | { kind: 'quarantined_reservation'; key: string; data: QuarantinedOfflineReservation };
 
 export interface PrinterOfflineSettingsTabProps {
   accountId: string | null;
@@ -118,8 +129,10 @@ export const PrinterOfflineSettingsTab = React.memo<PrinterOfflineSettingsTabPro
     const [offlineSales, setOfflineSales] = useState<PendingOfflineSale[]>([]);
     const [pendingInvOps, setPendingInvOps] = useState<OfflineInventoryOperation[]>([]);
     const [pendingCashOps, setPendingCashOps] = useState<PendingOfflineCashMovement[]>([]);
+    const [pendingReservationOps, setPendingReservationOps] = useState<PendingOfflineReservation[]>([]);
     const [quarantinedSales, setQuarantinedSales] = useState<QuarantinedOfflineSale[]>([]);
     const [quarantinedInvOps, setQuarantinedInvOps] = useState<QuarantinedInventoryOp[]>([]);
+    const [quarantinedReservations, setQuarantinedReservations] = useState<QuarantinedOfflineReservation[]>([]);
     const [localSyncing, setLocalSyncing] = useState(false);
     const isSyncingOffline = contextSyncing || localSyncing;
     const [offlineDetailsModalVisible, setOfflineDetailsModalVisible] = useState(false);
@@ -141,23 +154,29 @@ export const PrinterOfflineSettingsTab = React.memo<PrinterOfflineSettingsTabPro
         setOfflineSales([]);
         setPendingInvOps([]);
         setPendingCashOps([]);
+        setPendingReservationOps([]);
         setQuarantinedSales([]);
         setQuarantinedInvOps([]);
+        setQuarantinedReservations([]);
         return;
       }
       try {
-        const [salesQ, salesQuar, invQ, invQuar, cashQ] = await Promise.all([
+        const [salesQ, salesQuar, invQ, invQuar, cashQ, resQ, resQuar] = await Promise.all([
           getOfflineQueueForIdentity(userId, accountId),
           getQuarantinedSalesForIdentity(userId, accountId),
           getOfflineInventoryQueueForIdentity(userId, accountId),
           getQuarantinedInventoryOpsForIdentity(userId, accountId),
           getOfflineCashQueueForIdentity(userId, accountId),
+          getOfflineReservationQueueForIdentity(userId, accountId),
+          getQuarantinedReservationsForIdentity(userId, accountId),
         ]);
         setOfflineSales(salesQ);
         setQuarantinedSales(salesQuar);
         setPendingInvOps(invQ);
         setQuarantinedInvOps(invQuar);
         setPendingCashOps(cashQ);
+        setPendingReservationOps(resQ);
+        setQuarantinedReservations(resQuar);
       } catch (err) {
         console.error('Error cargando estado offline:', err);
       }
@@ -473,6 +492,46 @@ export const PrinterOfflineSettingsTab = React.memo<PrinterOfflineSettingsTabPro
       [loadOfflineData, refreshOfflineCount]
     );
 
+    const handleCancelPendingReservationOp = useCallback(
+      (offlineId: string) => {
+        Alert.alert(
+          'Descartar Reserva Pendiente',
+          'Se eliminará esta reserva o pedido pendiente de la cola offline.',
+          [
+            { text: 'Volver', style: 'cancel' },
+            {
+              text: 'Descartar',
+              style: 'destructive',
+              onPress: async () => {
+                await cancelPendingOfflineReservation(offlineId);
+                await loadOfflineData();
+                await refreshOfflineCount();
+              },
+            },
+          ]
+        );
+      },
+      [loadOfflineData, refreshOfflineCount]
+    );
+
+    const handleRetryQuarantinedReservation = useCallback(
+      async (offlineId: string) => {
+        await retryQuarantinedReservation(offlineId);
+        await loadOfflineData();
+        await refreshOfflineCount();
+      },
+      [loadOfflineData, refreshOfflineCount]
+    );
+
+    const handleRemoveQuarantinedReservation = useCallback(
+      async (offlineId: string) => {
+        await removeQuarantinedReservation(offlineId);
+        await loadOfflineData();
+        await refreshOfflineCount();
+      },
+      [loadOfflineData, refreshOfflineCount]
+    );
+
     const offlineModalRows = useMemo<OfflineModalRow[]>(
       () => [
         ...pendingInvOps.map((data, idx) => ({
@@ -490,6 +549,11 @@ export const PrinterOfflineSettingsTab = React.memo<PrinterOfflineSettingsTabPro
           key: `pc_${data.offlineId || data.id || idx}`,
           data,
         })),
+        ...pendingReservationOps.map((data, idx) => ({
+          kind: 'pending_reservation' as const,
+          key: `pr_${data.offlineId || data.id || idx}`,
+          data,
+        })),
         ...quarantinedSales.map((data, idx) => ({
           kind: 'quarantined_sale' as const,
           key: `qs_${data.offlineId || data.id || idx}`,
@@ -500,8 +564,21 @@ export const PrinterOfflineSettingsTab = React.memo<PrinterOfflineSettingsTabPro
           key: `qi_${data.offlineOpId || idx}`,
           data,
         })),
+        ...quarantinedReservations.map((data, idx) => ({
+          kind: 'quarantined_reservation' as const,
+          key: `qr_${data.offlineId || data.id || idx}`,
+          data,
+        })),
       ],
-      [pendingInvOps, offlineSales, pendingCashOps, quarantinedSales, quarantinedInvOps]
+      [
+        pendingInvOps,
+        offlineSales,
+        pendingCashOps,
+        pendingReservationOps,
+        quarantinedSales,
+        quarantinedInvOps,
+        quarantinedReservations,
+      ]
     );
 
     const offlineRowKeyExtractor = useCallback((item: OfflineModalRow) => item.key, []);
@@ -509,6 +586,67 @@ export const PrinterOfflineSettingsTab = React.memo<PrinterOfflineSettingsTabPro
 
     const renderOfflineModalRow = useCallback(
       ({ item }: { item: OfflineModalRow }) => {
+        if (item.kind === 'pending_reservation') {
+          const isOrder = item.data.payload?.type === 'order';
+          return (
+            <View style={styles.offlineItemRow}>
+              <View style={styles.flex1}>
+                <Text style={styles.deviceName}>
+                  {isOrder ? 'Pedido' : 'Reserva'} pendiente ·{' '}
+                  {item.data.payload?.customer?.name || 'Cliente'} ({formatPEN(item.data.payload?.total || 0)})
+                </Text>
+                <Text style={styles.deviceAddress}>
+                  Intentos: {item.data.retryCount} · {formatDatePE(item.data.timestamp)}
+                </Text>
+                {item.data.lastErrorReason ? (
+                  <Text style={styles.quarantineError} numberOfLines={2}>
+                    {item.data.lastErrorReason}
+                  </Text>
+                ) : null}
+              </View>
+              <TouchableOpacity
+                onPress={() => handleCancelPendingReservationOp(item.data.offlineId)}
+                style={[styles.secondaryOutlineBtn, { borderColor: ui.danger, paddingHorizontal: 10, paddingVertical: 6 }]}
+              >
+                <Trash2 size={13} color={ui.danger} />
+              </TouchableOpacity>
+            </View>
+          );
+        }
+
+        if (item.kind === 'quarantined_reservation') {
+          const isOrder = item.data.payload?.type === 'order';
+          return (
+            <View style={styles.quarantineBox}>
+              <Text style={styles.quarantineTitle}>
+                {isOrder ? 'Pedido' : 'Reserva'} en cuarentena ·{' '}
+                {item.data.payload?.customer?.name || 'Cliente'}
+              </Text>
+              <Text style={styles.quarantineError} numberOfLines={2}>
+                {item.data.quarantineReason || item.data.lastErrorReason || 'Error de sincronización'}
+              </Text>
+              <View style={styles.actionButtonGroup}>
+                <TouchableOpacity
+                  style={[styles.secondaryOutlineBtn, styles.flex1]}
+                  onPress={() => void handleRetryQuarantinedReservation(item.data.offlineId)}
+                >
+                  <RefreshCw size={14} color={ui.primary} />
+                  <Text style={styles.secondaryOutlineBtnText}>Reintentar</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.secondaryOutlineBtn, styles.flex1, { borderColor: ui.danger }]}
+                  onPress={() => void handleRemoveQuarantinedReservation(item.data.offlineId)}
+                >
+                  <Trash2 size={14} color={ui.danger} />
+                  <Text style={[styles.secondaryOutlineBtnText, { color: ui.danger }]}>
+                    Descartar
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          );
+        }
+
         if (item.kind === 'pending_sale') {
           return (
             <View style={styles.offlineItemRow}>
@@ -878,15 +1016,15 @@ export const PrinterOfflineSettingsTab = React.memo<PrinterOfflineSettingsTabPro
 
           <View style={styles.offlineStatsRow}>
             <View style={styles.offlineStatBox}>
-              <Text style={styles.statLabel}>En Cola ({offlineSales.length} vta · {pendingInvOps.length} inv · {pendingCashOps.length} caja)</Text>
+              <Text style={styles.statLabel}>En Cola ({offlineSales.length} vta · {pendingInvOps.length} inv · {pendingReservationOps.length} res · {pendingCashOps.length} caja)</Text>
               <Text style={[styles.statValue, { color: ui.primary }]}>
-                {offlineSales.length + pendingInvOps.length + pendingCashOps.length}
+                {offlineSales.length + pendingInvOps.length + pendingReservationOps.length + pendingCashOps.length}
               </Text>
             </View>
             <View style={styles.offlineStatBox}>
               <Text style={styles.statLabel}>En Cuarentena</Text>
               <Text style={[styles.statValue, { color: ui.danger }]}>
-                {quarantinedSales.length + quarantinedInvOps.length}
+                {quarantinedSales.length + quarantinedInvOps.length + quarantinedReservations.length}
               </Text>
             </View>
           </View>
@@ -984,7 +1122,7 @@ export const PrinterOfflineSettingsTab = React.memo<PrinterOfflineSettingsTabPro
                   <View style={styles.flex1}>
                     <Text style={styles.modalTitle}>Cola Offline y Cuarentena</Text>
                     <Text style={styles.modalSub}>
-                      Pendientes: {offlineSales.length + pendingInvOps.length + pendingCashOps.length} · Cuarentena: {quarantinedSales.length + quarantinedInvOps.length}
+                      Pendientes: {offlineSales.length + pendingInvOps.length + pendingReservationOps.length + pendingCashOps.length} · Cuarentena: {quarantinedSales.length + quarantinedInvOps.length + quarantinedReservations.length}
                     </Text>
                   </View>
                   <TouchableOpacity

@@ -537,8 +537,7 @@ const CheckoutModalContent: React.FC<CheckoutModalProps> = React.memo(({
   useEffect(() => {
     if (!shouldLoadCustomers || !accountId) return;
     let active = true;
-    sharedRequestCache
-      .getOrLoad(`customers:${accountId}`, 180_000, () => getCustomers(accountId))
+    getCustomers(accountId)
       .then((list) => {
         if (active) setCustomersList(list || []);
       })

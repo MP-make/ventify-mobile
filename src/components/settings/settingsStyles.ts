@@ -50,6 +50,7 @@ export const settingsStyles = StyleSheet.create({
   tabBarRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    width: '100%',
     gap: 6,
   },
   tabPill: {
@@ -67,12 +68,17 @@ export const settingsStyles = StyleSheet.create({
     position: 'relative',
   },
   tabPillIconOnly: {
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
     minWidth: 0,
     paddingHorizontal: 6,
   },
   tabPillActive: {
+    flexGrow: 0,
     flexShrink: 0,
+    flexBasis: 'auto',
+    paddingHorizontal: 14,
     backgroundColor: ui.primary,
     borderColor: ui.primary,
   },

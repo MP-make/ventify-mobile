@@ -390,6 +390,7 @@ export const DEFAULT_POS_SETTINGS: PosSettings = {
   methods: DEFAULT_PAYMENT_METHODS,
   enableQuickSale: true,
   allowMixedPayment: true,
+  enableCatalogFilters: false,
   requireSellerSelection: false,
   ticketTemplate: 'standard',
 };
@@ -1681,7 +1682,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         enableQuickSale: data.enableQuickSale !== false,
         enableLinkedScanner: data.enableLinkedScanner === true,
         enableDeviceCameraScanner: data.enableDeviceCameraScanner !== false,
-        enableCatalogFilters: data.enableCatalogFilters !== false,
+        enableCatalogFilters: data.enableCatalogFilters === true,
         enableMobileBarcodeScanner: data.enableMobileBarcodeScanner !== false,
         enableSellerAttribution: data.enableSellerAttribution === true,
         requireSellerSelection: data.requireSellerSelection === true,
